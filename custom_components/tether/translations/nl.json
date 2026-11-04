@@ -1,0 +1,333 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Verbind Tether",
+        "description": "Kies een directe lokale verbinding of Lovense Standard API-koppeling.",
+        "data": {
+          "connection_type": "Verbindingstype"
+        }
+      },
+      "local": {
+        "title": "Directe lokale verbinding",
+        "description": "Schakel **Game Mode** in binnen Lovense Remote en voer het getoonde adres en de poort in.",
+        "data": {
+          "host": "Lovense Remote IP of hostnaam",
+          "port": "API-poort",
+          "use_https": "Gebruik HTTPS",
+          "verify_ssl": "Verifieer TLS-certificaten"
+        },
+        "data_description": {
+          "host": "Het LAN-adres van de telefoon of pc waarop Lovense Remote draait, bijvoorbeeld 192.168.1.50.",
+          "port": "De HTTP-poort die wordt weergegeven in Game Mode (standaard 20010) of de HTTPS-poort (standaard 30010).",
+          "use_https": "Maak verbinding met de HTTPS-poort in plaats van gewone HTTP.",
+          "verify_ssl": "Lovense Remote gebruikt een zelfondertekend certificaat op het LAN, dus laat dit uitstaan tenzij je het hebt vervangen."
+        }
+      },
+      "standard": {
+        "title": "Lovense Standard API",
+        "description": "Stel de callback-URL in je Lovense developer dashboard in op het `/api/tether/callback` eindpunt van deze Home Assistant vóór het koppelen.",
+        "data": {
+          "developer_token": "Ontwikkelaarstoken",
+          "user_id": "Gebruikers-ID",
+          "user_name": "Gebruikersnaam",
+          "callback_url": "Geconfigureerde callback-URL"
+        },
+        "data_description": {
+          "developer_token": "Het ontwikkelaarstoken uit het Lovense developer dashboard.",
+          "user_id": "Een stabiele identificatie voor deze Home Assistant-gebruiker; het koppelt callbacks aan dit item.",
+          "user_name": "De naam die Lovense Remote toont voor deze verbinding.",
+          "callback_url": "Dezelfde callback-URL die is opgeslagen in het Lovense developer dashboard. Het pad moet eindigen op `/api/tether/callback`."
+        }
+      },
+      "pair": {
+        "title": "Koppel Lovense Remote",
+        "description": "Scan deze QR-code met de mobiele app **Lovense Remote**. Gebruik je Lovense Remote voor pc? Voer in plaats daarvan de code **{pairing_code}** in.\n\n{qr_code}\n\nNa het scannen rapporteert Lovense Remote het adres aan `{callback_url}`. Selecteer **Indienen** zodra de app aangeeft dat deze is verbonden. De QR-code verloopt na 4 uur.",
+        "data": {
+          "skip_pairing_check": "Doorgaan zonder te wachten op de callback"
+        },
+        "data_description": {
+          "skip_pairing_check": "Vink dit alleen aan als de callback-URL Home Assistant niet kan bereiken. Tether zal dan vertrouwen op de Lovense cloud-API totdat Lovense Remote de callback bereikt."
+        }
+      },
+      "reconfigure": {
+        "title": "Tether herconfigureren",
+        "data": {
+          "connection_type": "Verbindingstype"
+        }
+      },
+      "reconfigure_local": {
+        "title": "Lokale verbinding bijwerken",
+        "data": {
+          "host": "Lovense Remote IP of hostnaam",
+          "port": "API-poort",
+          "use_https": "Gebruik HTTPS",
+          "verify_ssl": "Verifieer TLS-certificaten"
+        },
+        "data_description": {
+          "host": "Het LAN-adres van de telefoon of pc waarop Lovense Remote draait, bijvoorbeeld 192.168.1.50.",
+          "port": "De HTTP-poort die wordt weergegeven in Game Mode (standaard 20010) of de HTTPS-poort (standaard 30010).",
+          "use_https": "Maak verbinding met de HTTPS-poort in plaats van gewone HTTP.",
+          "verify_ssl": "Lovense Remote gebruikt een zelfondertekend certificaat op het LAN, dus laat dit uitstaan tenzij je het hebt vervangen."
+        }
+      },
+      "reconfigure_standard": {
+        "title": "Standard API inloggegevens bijwerken",
+        "data": {
+          "developer_token": "Ontwikkelaarstoken",
+          "user_id": "Gebruikers-ID",
+          "user_name": "Gebruikersnaam",
+          "callback_url": "Geconfigureerde callback-URL"
+        },
+        "data_description": {
+          "developer_token": "Het ontwikkelaarstoken uit het Lovense developer dashboard.",
+          "user_id": "Een stabiele identificatie voor deze Home Assistant-gebruiker; het koppelt callbacks aan dit item.",
+          "user_name": "De naam die Lovense Remote toont voor deze verbinding.",
+          "callback_url": "Dezelfde callback-URL die is opgeslagen in het Lovense developer dashboard. Het pad moet eindigen op `/api/tether/callback`."
+        }
+      },
+      "reconfigure_pair": {
+        "title": "Koppel Lovense Remote",
+        "description": "Scan deze nieuwe QR-code met de mobiele app **Lovense Remote**. Gebruik je Lovense Remote voor pc? Voer in plaats daarvan de code **{pairing_code}** in.\n\n{qr_code}\n\nNa het scannen rapporteert Lovense Remote het adres aan `{callback_url}`. Selecteer **Indienen** zodra de app aangeeft dat deze is verbonden. De QR-code verloopt na 4 uur.",
+        "data": {
+          "skip_pairing_check": "Doorgaan zonder te wachten op de callback"
+        },
+        "data_description": {
+          "skip_pairing_check": "Vink dit alleen aan als de callback-URL Home Assistant niet kan bereiken. Tether zal dan vertrouwen op de Lovense cloud-API totdat Lovense Remote de callback bereikt."
+        }
+      }
+    },
+    "error": {
+      "already_configured": "Een ander Tether-item gebruikt deze verbinding al.",
+      "cannot_connect": "Kon geen verbinding maken met Lovense of de API wees het verzoek af.",
+      "invalid_host": "Voer een geldig IP-adres of geldige hostnaam in zonder een URL-pad.",
+      "invalid_callback_url": "Voer een geldige HTTP- of HTTPS callback-URL in.",
+      "pairing_not_received": "Home Assistant heeft de koppelingscallback nog niet ontvangen. Scan de QR-code, wacht een paar seconden en probeer het opnieuw. Controleer of de callback-URL in het Lovense developer dashboard overeenkomt en bereikbaar is vanaf je telefoon."
+    },
+    "abort": {
+      "already_configured": "Deze Lovense-verbinding is al geconfigureerd.",
+      "reconfigure_successful": "Verbindingsinstellingen bijgewerkt."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tether-opties",
+        "data": {
+          "poll_interval": "Polling-interval (seconden)",
+          "default_time_sec": "Standaard commandoduur (seconden)",
+          "verify_ssl": "Verifieer TLS-certificaten",
+          "stroke_control_type": "Stroke-bediening"
+        },
+        "data_description": {
+          "poll_interval": "Hoe vaak aan Lovense Remote de speelgoedlijst en batterijniveaus moeten worden gevraagd.",
+          "default_time_sec": "Duur die door services wordt gebruikt wanneer er geen duur is opgegeven; 0 draait totdat het wordt gestopt.",
+          "verify_ssl": "Verifieer TLS-certificaten voor HTTPS-verzoeken naar Lovense Remote.",
+          "stroke_control_type": "Hoe stroke-speelgoed wordt blootgesteld: als een dimbaar licht (spraakvriendelijk), als een exact getal, of beide."
+        }
+      }
+    }
+  },
+  "selector": {
+    "connection_type": {
+      "options": {
+        "local": "Directe lokale verbinding (Game Mode)",
+        "standard": "Lovense Standard API (QR-koppeling)"
+      }
+    },
+    "stroke_control_type": {
+      "options": {
+        "lights": "Licht",
+        "numbers": "Getal",
+        "both": "Licht en getal"
+      }
+    },
+    "preset": {
+      "options": {
+        "pulse": "Pulse",
+        "wave": "Wave",
+        "fireworks": "Vuurwerk",
+        "earthquake": "Aardbeving"
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "stop": {
+        "name": "Stop"
+      }
+    },
+    "light": {
+      "vibration": {
+        "name": "Vibratie",
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "pulse": "Pulse",
+              "wave": "Wave",
+              "fireworks": "Vuurwerk",
+              "earthquake": "Aardbeving"
+            }
+          }
+        }
+      },
+      "pump": {
+        "name": "Pomp"
+      },
+      "stroke": {
+        "name": "Stroke"
+      }
+    },
+    "number": {
+      "vibrate": {
+        "name": "Vibreren"
+      },
+      "vibrate1": {
+        "name": "Vibreren 1"
+      },
+      "vibrate2": {
+        "name": "Vibreren 2"
+      },
+      "vibrate3": {
+        "name": "Vibreren 3"
+      },
+      "rotate": {
+        "name": "Roteren"
+      },
+      "pump": {
+        "name": "Pompniveau"
+      },
+      "thrusting": {
+        "name": "Stoten"
+      },
+      "fingering": {
+        "name": "Vingeren"
+      },
+      "suction": {
+        "name": "Zuigkracht"
+      },
+      "depth": {
+        "name": "Diepte"
+      },
+      "oscillate": {
+        "name": "Oscilleren"
+      },
+      "stroke": {
+        "name": "Stroke-bereik"
+      },
+      "position": {
+        "name": "Positie"
+      }
+    },
+    "select": {
+      "preset": {
+        "name": "Preset",
+        "state": {
+          "pulse": "Pulse",
+          "wave": "Wave",
+          "fireworks": "Vuurwerk",
+          "earthquake": "Aardbeving"
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "no_toy_targets": {
+      "message": "Selecteer ten minste één entiteit of apparaat van een geladen Tether-speelgoed."
+    }
+  },
+  "services": {
+    "play_pattern": {
+      "name": "Patroon afspelen",
+      "description": "Speelt een aangepaste reeks vibratiesterktes af op het geselecteerde speelgoed.",
+      "fields": {
+        "pattern": {
+          "name": "Sterktestappen",
+          "description": "Sterktes van 0 tot 20, gescheiden door een puntkomma, maximaal 50 stappen."
+        },
+        "interval": {
+          "name": "Stapinterval",
+          "description": "Hoe lang elke stap duurt, in milliseconden."
+        },
+        "time_sec": {
+          "name": "Duur",
+          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt. Standaard is de geconfigureerde standaardduur."
+        },
+        "loop_running_sec": {
+          "name": "Looptijd lus",
+          "description": "Seconden om te draaien voor elke pauze; 0 schakelt de lus uit."
+        },
+        "loop_pause_sec": {
+          "name": "Pauzetijd lus",
+          "description": "Seconden om te pauzeren tussen de lussen."
+        }
+      }
+    },
+    "play_preset": {
+      "name": "Preset afspelen",
+      "description": "Speelt een ingebouwde Lovense preset af op het geselecteerde speelgoed.",
+      "fields": {
+        "name": {
+          "name": "Preset",
+          "description": "Het ingebouwde Lovense-patroon om af te spelen."
+        },
+        "time_sec": {
+          "name": "Duur",
+          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt. Standaard is de geconfigureerde standaardduur."
+        }
+      }
+    },
+    "send_function": {
+      "name": "Functie verzenden",
+      "description": "Verzendt één of meer gevalideerde Lovense-functieacties naar het geselecteerde speelgoed.",
+      "fields": {
+        "action": {
+          "name": "Actie",
+          "description": "Door komma's gescheiden Functie:niveau-paren, bijvoorbeeld Vibrate:10,Rotate:5 of Stop."
+        },
+        "time_sec": {
+          "name": "Duur",
+          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt. Standaard is de geconfigureerde standaardduur."
+        },
+        "loop_running_sec": {
+          "name": "Looptijd lus",
+          "description": "Seconden om te draaien voor elke pauze; 0 schakelt de lus uit."
+        },
+        "loop_pause_sec": {
+          "name": "Pauzetijd lus",
+          "description": "Seconden om te pauzeren tussen de lussen."
+        },
+        "stop_previous": {
+          "name": "Vorige commando's stoppen",
+          "description": "Stop alle actieve commando's voordat je deze start."
+        }
+      }
+    },
+    "stop_all": {
+      "name": "Alles stoppen",
+      "description": "Stopt onmiddellijk elke functie op het geselecteerde speelgoed."
+    },
+    "ramp": {
+      "name": "Opbouwen",
+      "description": "Klimt naar een maximaal vibratieniveau, houdt dit vast en bouwt dan af naar uit.",
+      "fields": {
+        "peak": {
+          "name": "Piekintensiteit",
+          "description": "Hoogste bereikte vibratieniveau, van 1 tot 20."
+        },
+        "climb": {
+          "name": "Opbouwen",
+          "description": "Seconden die nodig zijn om de piek te bereiken."
+        },
+        "hold": {
+          "name": "Vasthouden",
+          "description": "Seconden om op de piek te blijven."
+        },
+        "decay": {
+          "name": "Afbouwen",
+          "description": "Seconden die nodig zijn om terug te keren naar uit."
+        }
+      }
+    }
+  }
+}
