@@ -169,7 +169,7 @@ Any toy that Lovense Remote lists, including Lush, Edge, Nora, Domi, Max (includ
 ## Troubleshooting
 
 - **"Failed to connect" during local setup.** Check that Game Mode → Enable LAN is on, that the IP and port match what Lovense Remote shows, and that the phone is awake and on the same network as Home Assistant. Some guest Wi-Fi networks block device-to-device traffic.
-- **Integration shows "Retrying setup".** Home Assistant could not reach Lovense Remote at startup. Tether retries automatically; open Lovense Remote to speed this up.
+- **Toys are unavailable after Home Assistant starts.** Tether keeps polling when Lovense Remote cannot be reached at startup. Open Lovense Remote and check the network connection; toys become available when it responds again. Other API errors can still cause setup to retry and are reported in the integration settings.
 - **Pairing never completes.** Open `https://<your-callback-host>/api/tether/callback` from your phone's mobile data. A `405 Method Not Allowed` response means the URL is reachable. Make sure the dashboard callback URL matches the one entered in Tether exactly.
 - **Logs show "Rejected Lovense callback with unknown credentials".** The callback came from a QR code of a removed or reconfigured entry. Pair again with the current QR code.
 - **Toys are unavailable.** The toy is disconnected from Lovense Remote, or Lovense Remote is closed. The Connectivity sensor shows the toy's state.
