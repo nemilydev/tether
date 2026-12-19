@@ -71,6 +71,13 @@ def _is_success_code(code: Any) -> bool:
     return str(code) in {"0", "200"}
 
 
+def _is_connection_unavailable(error: Exception) -> bool:
+    """Distinguish a missing endpoint from TLS configuration errors."""
+    return isinstance(error, (aiohttp.ClientConnectionError, TimeoutError)) and not isinstance(
+        error, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)
+    )
+
+
 def connection_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
     """Return the per-entry store holding the last Lovense Remote address."""
     return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.connection")
@@ -108,6 +115,10 @@ class LovenseCommandError(UpdateFailed):
         super().__init__(
             f"Lovense error {code}: {message or _ERROR_MESSAGES.get(str(code), 'command failed')}"
         )
+
+
+class LovenseConnectionUnavailable(UpdateFailed):
+    """Lovense Remote and any configured fallback cannot be reached."""
 
 
 class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -182,7 +193,13 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 return await self._get_toys_server()
             except (aiohttp.ClientError, TimeoutError, UpdateFailed) as cloud_error:
-                raise UpdateFailed(
+                error_type = (
+                    LovenseConnectionUnavailable
+                    if isinstance(local_error, LovenseConnectionUnavailable)
+                    and _is_connection_unavailable(cloud_error)
+                    else UpdateFailed
+                )
+                raise error_type(
                     f"Local and cloud APIs unavailable: {cloud_error}"
                 ) from local_error
 
@@ -265,7 +282,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Get toys from Lovense Remote over the local API."""
         candidates = self._local_candidates()
         if not candidates:
-            raise UpdateFailed("No local Lovense endpoint is available")
+            raise LovenseConnectionUnavailable("No local Lovense endpoint is available")
         errors: list[Exception] = []
         for url, ssl in candidates:
             try:
@@ -275,7 +292,12 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise
             except (aiohttp.ClientError, TimeoutError, UpdateFailed, ValueError) as err:
                 errors.append(err)
-        raise UpdateFailed(
+        error_type = (
+            LovenseConnectionUnavailable
+            if all(_is_connection_unavailable(error) for error in errors)
+            else UpdateFailed
+        )
+        raise error_type(
             "All local Lovense endpoints failed: "
             + "; ".join(str(error) for error in errors)
         )
