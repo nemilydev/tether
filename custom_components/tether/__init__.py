@@ -1,14 +1,22 @@
 """Lovense control for Home Assistant over the local LAN or the Standard API."""
 from __future__ import annotations
 
+import logging
+
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
-from .coordinator import LovenseCoordinator, TetherConfigEntry, connection_store
+from .coordinator import (
+    LovenseConnectionUnavailable,
+    LovenseCoordinator,
+    TetherConfigEntry,
+    connection_store,
+)
 from .services import async_setup_services
 from .views import async_setup_views
 
@@ -22,6 +30,7 @@ PLATFORMS: list[Platform] = [
 ]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -45,8 +54,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> bo
         name=entry.title,
     )
 
-    # Raises ConfigEntryNotReady when Lovense Remote cannot be reached.
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady as err:
+        if not isinstance(err.__cause__, LovenseConnectionUnavailable):
+            raise
+        _LOGGER.warning("Lovense Remote is unavailable; polling will continue: %s", err.__cause__)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
