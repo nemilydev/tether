@@ -128,13 +128,102 @@ async def test_stroke_control_option_selects_entities(
     assert registry.async_get_entity_id("light", DOMAIN, f"{prefix}_vibration") is None
 
 
-async def test_setup_retries_when_remote_is_unreachable(
+@pytest.mark.parametrize("error", [aiohttp.ClientConnectionError(), TimeoutError()])
+async def test_setup_offline_then_polling_discovers_and_recovers_toy(
+    hass: HomeAssistant,
+    local_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    error: Exception,
+) -> None:
+    hass.config_entries.async_update_entry(local_entry, options={"poll_interval": 1})
+    aioclient_mock.post(LOCAL_URL, exc=error)
+    await _setup(hass, local_entry)
+    assert local_entry.state is ConfigEntryState.LOADED
+    assert not local_entry.runtime_data.last_update_success
+
+    recovered = asyncio.Event()
+    local_entry.async_on_unload(local_entry.runtime_data.async_add_listener(recovered.set))
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LOCAL_URL, json=toys_response(toy()))
+    await asyncio.wait_for(recovered.wait(), timeout=3)
+    await hass.async_block_till_done()
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    assert hass.states.get(light).state != "unavailable"
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LOCAL_URL, exc=aiohttp.ClientConnectionError())
+    await local_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(light).state == "unavailable"
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LOCAL_URL, json=toys_response(toy()))
+    await local_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(light).state != "unavailable"
+
+
+async def test_setup_retries_on_lovense_api_error(
     hass: HomeAssistant, local_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    aioclient_mock.post(LOCAL_URL, exc=aiohttp.ClientError())
-    await hass.config_entries.async_setup(local_entry.entry_id)
-    await hass.async_block_till_done()
+    aioclient_mock.post(LOCAL_URL, json={"code": 501})
+    assert not await hass.config_entries.async_setup(local_entry.entry_id)
     assert local_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_setup_retries_on_tls_error(
+    hass: HomeAssistant, local_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.post(
+        LOCAL_URL,
+        exc=aiohttp.ServerFingerprintMismatch(b"expected", b"actual", LOCAL_HOST, 20010),
+    )
+    assert not await hass.config_entries.async_setup(local_entry.entry_id)
+    assert local_entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_reload_offline_keeps_existing_entities_unavailable_until_recovery(
+    hass: HomeAssistant, local_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.post(LOCAL_URL, json=toys_response(toy()))
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LOCAL_URL, exc=aiohttp.ClientConnectionError())
+    assert await hass.config_entries.async_reload(local_entry.entry_id)
+    await hass.async_block_till_done()
+    assert local_entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(light).state == "unavailable"
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LOCAL_URL, json=toys_response(toy()))
+    await local_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(light).state != "unavailable"
+
+
+async def test_standard_setup_offline_then_polling_recovers(
+    hass: HomeAssistant, standard_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    hass.config_entries.async_update_entry(standard_entry, options={"poll_interval": 1})
+    for url in STANDARD_LAN_URLS:
+        aioclient_mock.post(url, exc=aiohttp.ClientConnectionError())
+    aioclient_mock.post(API_COMMAND_SERVER, exc=aiohttp.ClientConnectionError())
+    await _setup(hass, standard_entry)
+    assert standard_entry.state is ConfigEntryState.LOADED
+    assert not standard_entry.runtime_data.last_update_success
+
+    recovered = asyncio.Event()
+    standard_entry.async_on_unload(standard_entry.runtime_data.async_add_listener(recovered.set))
+    aioclient_mock.clear_requests()
+    for url in STANDARD_LAN_URLS:
+        aioclient_mock.post(url, exc=aiohttp.ClientConnectionError())
+    aioclient_mock.post(API_COMMAND_SERVER, json=toys_response(toy()))
+    await asyncio.wait_for(recovered.wait(), timeout=3)
+    await hass.async_block_till_done()
+    assert hass.states.get(_entity_id(hass, "light", standard_entry, "vibration"))
+    assert standard_entry.runtime_data.last_update_success
 
 
 async def test_unload_and_reload_keep_services(
@@ -417,7 +506,7 @@ async def test_retrying_entry_persists_authenticated_callback_for_next_setup(
 ) -> None:
     for url in STANDARD_LAN_URLS:
         aioclient_mock.post(url, exc=aiohttp.ClientError())
-    aioclient_mock.post(API_COMMAND_SERVER, exc=aiohttp.ClientError())
+    aioclient_mock.post(API_COMMAND_SERVER, json={"code": 501})
     assert not await hass.config_entries.async_setup(standard_entry.entry_id)
     await hass.async_block_till_done()
     assert standard_entry.state is ConfigEntryState.SETUP_RETRY
