@@ -32,16 +32,18 @@ class TetherPresetSelect(TetherEntity, SelectEntity):
     """Select and run one of the built-in Lovense patterns."""
 
     _attr_options = PRESETS
-    _attr_current_option = None
 
     def __init__(
         self, coordinator: LovenseCoordinator, toy_id: str, toy_info: dict[str, Any]
     ) -> None:
         super().__init__(coordinator, toy_id, toy_info, "preset")
 
+    @property
+    def current_option(self) -> str | None:
+        """Return the preset Tether last started, until another command replaces it."""
+        return self.coordinator.toy_presets.get(self.toy_id)
+
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.send_command_local(
             CMD_PRESET, name=option, timeSec=0, toy=self.toy_id
         )
-        self._attr_current_option = option
-        self.async_write_ha_state()

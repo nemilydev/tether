@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
@@ -14,19 +14,43 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import LovenseCoordinator, TetherConfigEntry
-from .utils import (
-    format_device_name,
-    get_device_version,
-    is_device_connected,
-    normalize_toys,
-)
+from .utils import format_device_name, get_device_version, is_device_connected
 
 type EntityFactories = Mapping[str, Callable[[], Entity]]
+
+# Home Assistant 2025.2 only links devices with ``via_device``; later releases
+# add ``via_device_id`` and deprecate ``via_device``.
+_HAS_VIA_DEVICE_ID = "via_device_id" in DeviceInfo.__annotations__
 
 
 def toy_device_identifier(entry_id: str, toy_id: str) -> str:
     """Return the device registry identifier of a toy within one config entry."""
     return f"{entry_id}_{toy_id}"
+
+
+def toy_id_from_device(entry_id: str, device: dr.DeviceEntry) -> str | None:
+    """Return the toy ID of a toy device of this entry, or ``None`` for the hub."""
+    prefix = toy_device_identifier(entry_id, "")
+    return next(
+        (
+            identifier.removeprefix(prefix)
+            for domain, identifier in device.identifiers
+            if domain == DOMAIN and identifier.startswith(prefix) and identifier != prefix
+        ),
+        None,
+    )
+
+
+@callback
+def async_create_hub_device(hass: HomeAssistant, entry: TetherConfigEntry) -> dr.DeviceEntry:
+    """Register the Lovense Remote device that every toy device hangs off."""
+    return dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.entry_id)},
+        manufacturer="Lovense",
+        model="Lovense Remote",
+        name=entry.title,
+    )
 
 
 @callback
@@ -39,13 +63,15 @@ def async_setup_toy_entities(
 
     ``build`` returns entity factories keyed by a per-toy key; each key is only
     created once, so later coordinator updates add just the new capabilities.
+    The coordinator forgets a toy's keys when its device is deleted, so the toy
+    gets fresh entities if it is connected again.
     """
     coordinator = entry.runtime_data
     tracked: set[tuple[str, str]] = set()
 
     @callback
     def add_entities() -> None:
-        toys = normalize_toys((coordinator.data or {}).get("toys", {}))
+        toys = (coordinator.data or {}).get("toys", {})
         new_entities: list[Entity] = []
         for toy_id, toy_info in toys.items():
             for key, factory in build(toy_id, toy_info).items():
@@ -56,6 +82,7 @@ def async_setup_toy_entities(
             async_add_entities(new_entities)
 
     add_entities()
+    entry.async_on_unload(coordinator.register_entity_tracker(tracked))
     entry.async_on_unload(coordinator.async_add_listener(add_entities))
 
 
@@ -80,34 +107,29 @@ class TetherEntity(CoordinatorEntity[LovenseCoordinator]):
             translation_key = key
         if translation_key is not None:
             self._attr_translation_key = translation_key
-
-        device_registry = dr.async_get(coordinator.hass)
-        parent_device = device_registry.async_get_device_by_identifier(
-        (DOMAIN, entry_id), entry_id
-)
-        if parent_device is None:
-            parent_device = device_registry.async_get_or_create(
-                config_entry_id=entry_id,
-                identifiers={(DOMAIN, entry_id)},
-                manufacturer="Lovense",
-                model="Lovense Remote",
-                name=coordinator.config_entry.title,
-            )
-
-        self._attr_device_info = DeviceInfo(
+        device_info = DeviceInfo(
             identifiers={(DOMAIN, toy_device_identifier(entry_id, toy_id))},
-            via_device_id=parent_device.id,
             name=format_device_name(toy_info),
             manufacturer="Lovense",
             model=str(toy_info.get("name") or "Unknown"),
             sw_version=get_device_version(toy_info),
         )
+        if _HAS_VIA_DEVICE_ID:
+            hub = async_create_hub_device(coordinator.hass, coordinator.config_entry)
+            device_info["via_device_id"] = hub.id  # type: ignore[typeddict-unknown-key]
+        else:
+            device_info["via_device"] = (DOMAIN, entry_id)
+        self._attr_device_info = device_info
 
     @property
     def toy(self) -> dict[str, Any]:
         """Return the latest reported state of this toy."""
-        toys = normalize_toys((self.coordinator.data or {}).get("toys", {}))
-        return toys.get(self.toy_id, {})
+        return (self.coordinator.data or {}).get("toys", {}).get(self.toy_id, {})
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """Return the actuator levels Tether last commanded and still assumes running."""
+        return self.coordinator.toy_settings.get(self.toy_id, {})
 
     @property
     def available(self) -> bool:

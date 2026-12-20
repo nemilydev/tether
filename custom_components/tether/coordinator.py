@@ -11,9 +11,10 @@ from typing import Any
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -22,6 +23,7 @@ from .const import (
     CALLBACK_RECONCILE_COOLDOWN,
     CMD_FUNCTION,
     CMD_POSITION,
+    CMD_PRESET,
     CONF_CONNECTION_INFO,
     CONF_CONNECTION_TYPE,
     CONF_DEFAULT_TIME_SEC,
@@ -42,6 +44,7 @@ from .const import (
 )
 from .utils import (
     ACTUATOR_ACTIONS,
+    ACTUATOR_OVERLAPS,
     build_function_action,
     connection_info_from_callback,
     merge_callback_toys,
@@ -144,6 +147,14 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Bumped whenever toy state is learned outside GetToys; reads that began
         # before the latest bump are older than that state and are discarded.
         self._toy_revision = 0
+        # Preset each toy is playing, as far as Tether knows, and the timers
+        # that clear presets started with a duration.
+        self.toy_presets: dict[str, str] = {}
+        self._preset_timers: dict[str, CALLBACK_TYPE] = {}
+        # Serializes read-modify-write command sequences per toy (None: all toys).
+        self._command_locks: dict[str | None, asyncio.Lock] = {}
+        # Entity keys each platform has created, so removed toys can come back.
+        self._entity_trackers: list[set[tuple[str, str]]] = []
         self._reconcile_requested = False
         self._reconcile_task: asyncio.Task[None] | None = None
         self._store = connection_store(hass, entry.entry_id)
@@ -222,6 +233,9 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._reconcile_task is not None:
             self._reconcile_task.cancel()
             self._reconcile_task = None
+        for cancel in self._preset_timers.values():
+            cancel()
+        self._preset_timers.clear()
         await super().async_shutdown()
 
     def _local_candidates(self) -> list[tuple[str, bool | None]]:
@@ -255,28 +269,54 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         candidates.append((f"http://{ip_address}:{int(http_port)}/command", None))
         return candidates
 
+    async def _post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        ssl: bool | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """POST a command and validate Lovense's application-level response.
+
+        Lovense does not always label its JSON replies, so the content type is
+        not checked; a body that is not a JSON object is reported as UpdateFailed.
+        """
+        async with self.session.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
+            ssl=ssl,
+        ) as response:
+            response.raise_for_status()
+            try:
+                result = await response.json(content_type=None)
+            except ValueError as err:
+                raise UpdateFailed("Lovense returned invalid JSON") from err
+        if not isinstance(result, dict):
+            raise UpdateFailed("Lovense returned a non-object response")
+        code = result.get("code")
+        if not _is_success_code(code):
+            raise LovenseCommandError(
+                "unknown" if code is None else code, result.get("message")
+            )
+        return result
+
     async def _post_command(
         self,
         url: str,
         payload: dict[str, Any],
         ssl: bool | None,
     ) -> dict[str, Any]:
-        """POST one command and validate Lovense's application-level response."""
-        async with self.session.post(
-            url,
-            json=payload,
-            headers={"X-platform": X_PLATFORM},
-            timeout=aiohttp.ClientTimeout(total=self.options.get("request_timeout", REQUEST_TIMEOUT)),
-            ssl=ssl,
-        ) as response:
-            response.raise_for_status()
-            result = await response.json()
-        if not isinstance(result, dict):
-            raise UpdateFailed("Lovense returned a non-object response")
-        code = result.get("code")
-        if not _is_success_code(code):
-            raise LovenseCommandError(code, result.get("message"))
-        return result
+        """POST one command to Lovense Remote's local API."""
+        return await self._post_json(url, payload, ssl, {"X-platform": X_PLATFORM})
+
+    async def _post_cloud(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST one command through the Standard API cloud endpoint."""
+        return await self._post_json(
+            API_COMMAND_SERVER,
+            {"token": self.developer_token, "uid": self.user_id, **payload},
+        )
 
     async def _get_toys_local(self) -> dict[str, dict[str, Any]]:
         """Get toys from Lovense Remote over the local API."""
@@ -306,25 +346,20 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Get toys using the Standard API cloud command endpoint."""
         if not self.developer_token or not self.user_id:
             raise UpdateFailed("Cloud API credentials are not configured")
-        payload = {
-            "token": self.developer_token,
-            "uid": self.user_id,
-            "command": "GetToys",
-        }
-        async with self.session.post(
-            API_COMMAND_SERVER,
-            json=payload,
-            timeout=aiohttp.ClientTimeout(total=self.options.get("request_timeout", REQUEST_TIMEOUT)),
-        ) as response:
-            response.raise_for_status()
-            result = await response.json()
-        if not isinstance(result, dict) or not _is_success_code(result.get("code")):
-            code = result.get("code", "unknown") if isinstance(result, dict) else "invalid"
-            raise LovenseCommandError(code, result.get("message") if isinstance(result, dict) else None)
+        result = await self._post_cloud({"command": "GetToys"})
         return normalize_toys(result.get("data", {}))
+
+    def _command_lock(self, toy_id: str | None) -> asyncio.Lock:
+        return self._command_locks.setdefault(toy_id, asyncio.Lock())
 
     async def send_command_local(self, command: str, **kwargs: Any) -> dict[str, Any]:
         """Send a command over local LAN, falling back to the cloud API if configured."""
+        toy_id = str(kwargs["toy"]) if kwargs.get("toy") else None
+        async with self._command_lock(toy_id):
+            return await self._async_send(command, kwargs)
+
+    async def _async_send(self, command: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Send one command and record its effect; the caller holds the toy's lock."""
         payload = {"command": command, "apiVer": 1, **kwargs}
         payload.setdefault("timeSec", self.options.get(CONF_DEFAULT_TIME_SEC, 0))
         toy_id = str(kwargs["toy"]) if kwargs.get("toy") else None
@@ -333,10 +368,13 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except (Exception, asyncio.CancelledError) as err:
             # The command may or may not have run, so stop assuming any levels.
             self._forget_actuator_state(toy_id)
+            self.async_update_listeners()
             if isinstance(err, (UpdateFailed, aiohttp.ClientError, TimeoutError)):
                 raise HomeAssistantError(f"Lovense command failed: {err}") from err
             raise
         self._track_actuator_state(toy_id, command, payload)
+        self._track_preset(toy_id, command, payload)
+        self.async_update_listeners()
         return result
 
     async def _async_dispatch_command(
@@ -351,34 +389,20 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self.device_info and not cloud_available:
             raise UpdateFailed("No Lovense device connection is available")
         errors: list[Exception] = []
-        for url, ssl in self._local_candidates():
-            try:
-                return await self._post_command(url, payload, ssl)
-            except LovenseCommandError as err:
-                if str(err.code) == "402" and toy_id:
-                    self._mark_toy_disconnected(toy_id)
-                raise
-            except (aiohttp.ClientError, TimeoutError, UpdateFailed, ValueError) as err:
-                errors.append(err)
-        if cloud_available:
-            cloud_payload = {
-                "token": self.developer_token,
-                "uid": self.user_id,
-                **payload,
-            }
-            async with self.session.post(
-                API_COMMAND_SERVER,
-                json=cloud_payload,
-                timeout=aiohttp.ClientTimeout(total=self.options.get("request_timeout", REQUEST_TIMEOUT)),
-            ) as response:
-                response.raise_for_status()
-                result = await response.json()
-            if not isinstance(result, dict) or not _is_success_code(result.get("code")):
-                code = result.get("code", "unknown") if isinstance(result, dict) else "invalid"
-                if str(code) == "402" and toy_id:
-                    self._mark_toy_disconnected(toy_id)
-                raise LovenseCommandError(code, result.get("message") if isinstance(result, dict) else None)
-            return result
+        try:
+            for url, ssl in self._local_candidates():
+                try:
+                    return await self._post_command(url, payload, ssl)
+                except LovenseCommandError:
+                    raise
+                except (aiohttp.ClientError, TimeoutError, UpdateFailed) as err:
+                    errors.append(err)
+            if cloud_available:
+                return await self._post_cloud(payload)
+        except LovenseCommandError as err:
+            if str(err.code) == "402" and toy_id:
+                self._mark_toy_disconnected(toy_id)
+            raise
         raise UpdateFailed(
             "No Lovense command endpoint responded: "
             + "; ".join(str(error) for error in errors)
@@ -461,6 +485,49 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.toy_settings.pop(toy_id, None)
         else:
             self.toy_settings.clear()
+        self._clear_presets(toy_id)
+
+    def _track_preset(
+        self, toy_id: str | None, command: str, payload: dict[str, Any]
+    ) -> None:
+        """Remember a started preset; any other command is assumed to replace it."""
+        self._clear_presets(toy_id)
+        if command != CMD_PRESET or not toy_id or not payload.get("name"):
+            return
+        self.toy_presets[toy_id] = str(payload["name"])
+        try:
+            duration = int(payload.get("timeSec") or 0)
+        except (TypeError, ValueError):
+            duration = 0
+        if duration > 0:
+
+            @callback
+            def _expire(_now: Any) -> None:
+                self._preset_timers.pop(toy_id, None)
+                self.toy_presets.pop(toy_id, None)
+                self.async_update_listeners()
+
+            self._preset_timers[toy_id] = async_call_later(self.hass, duration, _expire)
+
+    def _clear_presets(self, toy_id: str | None) -> None:
+        for target in [toy_id] if toy_id else list(self.toy_presets):
+            self.toy_presets.pop(target, None)
+            if cancel := self._preset_timers.pop(target, None):
+                cancel()
+
+    @callback
+    def register_entity_tracker(self, tracked: set[tuple[str, str]]) -> CALLBACK_TYPE:
+        """Share a platform's created (toy ID, key) set so removed toys can return."""
+        self._entity_trackers.append(tracked)
+        return lambda: self._entity_trackers.remove(tracked)
+
+    @callback
+    def forget_toy(self, toy_id: str) -> None:
+        """Drop all state of a toy whose device the user deleted."""
+        for tracked in self._entity_trackers:
+            tracked.difference_update({entry for entry in tracked if entry[0] == toy_id})
+        self.toy_settings.pop(toy_id, None)
+        self._clear_presets(toy_id)
 
     async def send_unified_command(self, toy_id: str, **settings: Any) -> None:
         """Send combined actuator state without stopping unrelated actuators.
@@ -491,17 +558,23 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not changes:
             raise ValueError("At least one Lovense actuator setting is required")
 
-        action = build_function_action(
-            {**self.toy_settings.get(toy_id, {}), **changes}, changes
-        )
-        if action:
-            await self.send_command_local(
-                CMD_FUNCTION,
-                action=action,
-                timeSec=0,
-                toy=toy_id,
-                stopPrevious=0,
-            )
-        # Commit only after Lovense accepted the command; also records clears
-        # such as stroke_range=None that the action string cannot express.
-        self.toy_settings.setdefault(toy_id, {}).update(changes)
+        async with self._command_lock(toy_id):
+            state = dict(self.toy_settings.get(toy_id, {}))
+            for key in changes:
+                for stale in ACTUATOR_OVERLAPS.get(key, ()):
+                    state.pop(stale, None)
+            action = build_function_action({**state, **changes}, changes)
+            if action:
+                await self._async_send(
+                    CMD_FUNCTION,
+                    {
+                        "action": action,
+                        "timeSec": 0,
+                        "toy": toy_id,
+                        "stopPrevious": 0,
+                    },
+                )
+            # Commit only after Lovense accepted the command; also records clears
+            # such as stroke_range=None that the action string cannot express.
+            self.toy_settings.setdefault(toy_id, {}).update(changes)
+        self.async_update_listeners()

@@ -76,7 +76,9 @@ async def _callback(hass: HomeAssistant, body: bytes, *, streamed: bool = False)
         return chunk
 
     request.content.read = AsyncMock(side_effect=read)
-    return await LovenseCallbackView(hass).post(request)
+    # The mocked retry entries cannot really set up, so record reloads only.
+    with patch.object(hass.config_entries, "async_schedule_reload"):
+        return await LovenseCallbackView(hass).post(request)
 
 
 @pytest.mark.parametrize(

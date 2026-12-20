@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    CMD_FUNCTION,
     CMD_PRESET,
     PRESETS,
     PUMP_MAX,
@@ -59,18 +60,54 @@ async def async_setup_entry(
 
 
 class TetherLight(TetherEntity, LightEntity):
-    """A toy capability whose level is mapped onto light brightness."""
+    """A toy actuator whose commanded level is mapped onto light brightness.
+
+    State comes from the coordinator's record of what is running, so stops,
+    services and sliders that change the same actuator are reflected here.
+    """
 
     _attr_color_mode = ColorMode.BRIGHTNESS
     _attr_supported_color_modes = {ColorMode.BRIGHTNESS}
-    _attr_is_on = False
-    _attr_brightness = 0
+    _field: str
+    _maximum: int
+    _default_brightness = 128
 
-    def _set_state(self, brightness: int, effect: str | None = None) -> None:
-        self._attr_is_on = brightness > 0
-        self._attr_brightness = brightness
-        self._attr_effect = effect
-        self.async_write_ha_state()
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._last_brightness: int | None = None
+
+    @property
+    def _level(self) -> int:
+        try:
+            return max(0, int(self.settings.get(self._field) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @property
+    def brightness(self) -> int:
+        level = self._level
+        if not level:
+            return 0
+        return max(1, min(255, round(level * 255 / self._maximum)))
+
+    @property
+    def is_on(self) -> bool:
+        return self._level > 0
+
+    def _requested_level(self, kwargs: dict[str, Any]) -> int:
+        brightness = kwargs.get(
+            ATTR_BRIGHTNESS, self._last_brightness or self._default_brightness
+        )
+        self._last_brightness = max(1, int(brightness))
+        return max(1, round(self._last_brightness * self._maximum / 255))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.send_unified_command(
+            self.toy_id, **{self._field: self._requested_level(kwargs)}
+        )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.send_unified_command(self.toy_id, **{self._field: 0})
 
 
 class TetherVibrationLight(TetherLight):
@@ -78,32 +115,50 @@ class TetherVibrationLight(TetherLight):
 
     _attr_supported_features = LightEntityFeature.EFFECT
     _attr_effect_list = PRESETS
+    _field = "vibration"
+    _maximum = VIBRATE_MAX
+    _default_brightness = 64
 
     def __init__(
         self, coordinator: LovenseCoordinator, toy_id: str, toy_info: dict[str, Any]
     ) -> None:
         super().__init__(coordinator, toy_id, toy_info, "vibration")
 
+    @property
+    def effect(self) -> str | None:
+        return self.coordinator.toy_presets.get(self.toy_id)
+
+    @property
+    def is_on(self) -> bool:
+        return super().is_on or self.effect is not None
+
+    @property
+    def brightness(self) -> int:
+        if self.effect is not None and not self._level:
+            return self._last_brightness or 255
+        return super().brightness
+
     async def async_turn_on(self, **kwargs: Any) -> None:
-        brightness = kwargs.get(ATTR_BRIGHTNESS, self._attr_brightness or 64)
         effect = kwargs.get(ATTR_EFFECT)
         if effect in PRESETS:
             await self.coordinator.send_command_local(
                 CMD_PRESET, name=effect, timeSec=0, toy=self.toy_id
             )
-        else:
-            effect = None
-            intensity = max(1, round(brightness * VIBRATE_MAX / 255))
-            await self.coordinator.send_unified_command(self.toy_id, vibration=intensity)
-        self._set_state(max(1, brightness), effect)
+            return
+        await super().async_turn_on(**kwargs)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.coordinator.send_unified_command(self.toy_id, vibration=0)
-        self._set_state(0)
+        if self.effect is not None and not self._level:
+            # A preset is not an actuator level, so stop the toy outright.
+            await self.coordinator.send_command_local(
+                CMD_FUNCTION, action="Stop", timeSec=0, toy=self.toy_id, apiVer=1
+            )
+            return
+        await super().async_turn_off(**kwargs)
 
 
 class TetherLevelLight(TetherLight):
-    """Pump (0-3) or stroke (0-20) level mapped onto brightness."""
+    """Pump (0-3) or thrust speed (0-20, the "stroke" light) mapped onto brightness."""
 
     _COMMAND_FIELDS = {"pump": "pump", "stroke": "thrusting"}
 
@@ -118,13 +173,3 @@ class TetherLevelLight(TetherLight):
         super().__init__(coordinator, toy_id, toy_info, key)
         self._field = self._COMMAND_FIELDS[key]
         self._maximum = maximum
-
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        brightness = kwargs.get(ATTR_BRIGHTNESS, self._attr_brightness or 128)
-        level = max(1, round(brightness * self._maximum / 255))
-        await self.coordinator.send_unified_command(self.toy_id, **{self._field: level})
-        self._set_state(max(1, brightness))
-
-    async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.coordinator.send_unified_command(self.toy_id, **{self._field: 0})
-        self._set_state(0)

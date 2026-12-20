@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import aiohttp
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from homeassistant.config_entries import ConfigEntryState
@@ -82,14 +81,13 @@ async def test_setup_creates_toy_entities(
         assert entry.entity_category == "diagnostic"
 
     devices = dr.async_get(hass)
-    hub = devices.async_get_device_by_identifier(
-        (DOMAIN, local_entry.entry_id),
-        local_entry.entry_id,
-    )
-    toy_device = devices.async_get_device_by_identifier(
-        (DOMAIN, f"{local_entry.entry_id}_{TOY_ID}"),
-        local_entry.entry_id,
-    )
+    by_identifier = {
+        identifier: device
+        for device in dr.async_entries_for_config_entry(devices, local_entry.entry_id)
+        for _, identifier in device.identifiers
+    }
+    hub = by_identifier[local_entry.entry_id]
+    toy_device = by_identifier[f"{local_entry.entry_id}_{TOY_ID}"]
     assert toy_device.via_device_id == hub.id
     assert toy_device.manufacturer == "Lovense"
     # Toys without Pump or Thrusting do not get those controls.
@@ -123,6 +121,9 @@ async def test_stroke_control_option_selects_entities(
     prefix = f"{entry.entry_id}_{TOY_ID}"
     assert bool(registry.async_get_entity_id("light", DOMAIN, f"{prefix}_stroke")) is light
     assert bool(registry.async_get_entity_id("number", DOMAIN, f"{prefix}_stroke")) is number
+    assert (
+        bool(registry.async_get_entity_id("number", DOMAIN, f"{prefix}_stroke_start")) is number
+    )
     assert registry.async_get_entity_id("number", DOMAIN, f"{prefix}_thrusting")
     assert registry.async_get_entity_id("number", DOMAIN, f"{prefix}_position")
     assert registry.async_get_entity_id("light", DOMAIN, f"{prefix}_vibration") is None
@@ -526,21 +527,41 @@ async def test_retrying_entry_persists_authenticated_callback_for_next_setup(
     assert response.status == 400
     assert await connection_store(hass, standard_entry.entry_id).async_load() is None
 
-    response = await client.post(CALLBACK, json=payload)
-    assert response.status == 200
-    assert await connection_store(hass, standard_entry.entry_id).async_load() == connection
-    assert standard_entry.state is ConfigEntryState.SETUP_RETRY
-    assert active_coordinator(standard_entry) is None
-    assert not _commands(aioclient_mock)
-
     aioclient_mock.post(
         "https://192-0-2-55.lovense.club:30010/command",
         json=toys_response(toy()),
     )
-    async_fire_time_changed(hass, datetime.now(UTC) + timedelta(seconds=60))
+    response = await client.post(CALLBACK, json=payload)
+    assert response.status == 200
+    assert await connection_store(hass, standard_entry.entry_id).async_load() == connection
+    assert not _commands(aioclient_mock)
+
+    # A new address retries setup at once instead of waiting out the backoff.
     await hass.async_block_till_done(wait_background_tasks=True)
     assert standard_entry.state is ConfigEntryState.LOADED
     assert standard_entry.runtime_data.device_info == connection
+
+
+async def test_retrying_entry_is_not_reloaded_for_an_unchanged_address(
+    hass: HomeAssistant,
+    hass_client_no_auth,
+    standard_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    for url in STANDARD_LAN_URLS:
+        aioclient_mock.post(url, exc=aiohttp.ClientError())
+    aioclient_mock.post(API_COMMAND_SERVER, json={"code": 501})
+    connection = {"domain": "192-0-2-44.lovense.club", "httpsPort": 30010}
+    await connection_store(hass, standard_entry.entry_id).async_save(connection)
+    assert not await hass.config_entries.async_setup(standard_entry.entry_id)
+    await hass.async_block_till_done()
+    client = await hass_client_no_auth()
+    with patch.object(hass.config_entries, "async_schedule_reload") as reload:
+        response = await client.post(
+            CALLBACK, json={"uid": USER_ID, "utoken": UTOKEN, **connection}
+        )
+    assert response.status == 200
+    reload.assert_not_called()
 
 
 async def test_diagnostics_redact_sensitive_data(

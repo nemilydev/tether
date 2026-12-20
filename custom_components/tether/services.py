@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -25,7 +28,9 @@ from .const import (
     VIBRATE_MAX,
 )
 from .coordinator import LovenseCoordinator, active_coordinator
-from .entity import toy_device_identifier
+from .entity import toy_id_from_device
+
+_LOGGER = logging.getLogger(__name__)
 
 SERVICE_PLAY_PATTERN = "play_pattern"
 SERVICE_PLAY_PRESET = "play_preset"
@@ -34,6 +39,8 @@ SERVICE_STOP_ALL = "stop_all"
 SERVICE_RAMP = "ramp"
 
 MAX_PATTERN_STEPS = 50
+# Home Assistant 2025.2 also takes ``hass``; later releases take only the call.
+_EXTRACT_TAKES_HASS = "hass" in inspect.signature(async_extract_entity_ids).parameters
 _ACTION_RE = re.compile(r"^([A-Za-z]+[0-9]?):([0-9]+(?:-[0-9]+)?)$")
 _LEVEL_LIMITS = {**FUNCTION_LIMITS, "All": VIBRATE_MAX}
 _SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600))
@@ -127,7 +134,12 @@ async def _resolve_targets(
     entity_registry = er.async_get(hass)
     device_registry = dr.async_get(hass)
     resolved: dict[tuple[str, str], tuple[LovenseCoordinator, str]] = {}
-    for entity_id in await async_extract_entity_ids(call):
+    entity_ids = (
+        await async_extract_entity_ids(hass, call)  # type: ignore[call-arg]
+        if _EXTRACT_TAKES_HASS
+        else await async_extract_entity_ids(call)
+    )
+    for entity_id in entity_ids:
         entity = entity_registry.async_get(entity_id)
         if entity is None or entity.platform != DOMAIN:
             continue
@@ -138,15 +150,7 @@ async def _resolve_targets(
         if coordinator is None or device is None:
             continue
         entry_id = coordinator.config_entry.entry_id
-        prefix = toy_device_identifier(entry_id, "")
-        toy_id = next(
-            (
-                identifier.removeprefix(prefix)
-                for domain, identifier in device.identifiers
-                if domain == DOMAIN and identifier.startswith(prefix)
-            ),
-            None,
-        )
+        toy_id = toy_id_from_device(entry_id, device)
         if toy_id:
             resolved[(entry_id, toy_id)] = (coordinator, toy_id)
     if not resolved:
@@ -162,10 +166,58 @@ def _time_sec(call: ServiceCall, coordinator: LovenseCoordinator) -> int:
     return int(call.data.get("time_sec", coordinator.options.get(CONF_DEFAULT_TIME_SEC, 0)))
 
 
+async def _async_for_each_target(
+    targets: list[tuple[LovenseCoordinator, str]],
+    send: Callable[[LovenseCoordinator, str], Awaitable[Any]],
+) -> None:
+    """Run ``send`` for every target, then report any failures.
+
+    One unreachable toy must not keep the others from receiving a command,
+    least of all a stop, so every target is tried before an error is raised.
+    """
+    results = await asyncio.gather(
+        *(send(coordinator, toy_id) for coordinator, toy_id in targets),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, BaseException)]
+    if not errors:
+        return
+    for error in errors:
+        if not isinstance(error, Exception):
+            raise error
+    if len(errors) == 1:
+        raise errors[0]
+    raise HomeAssistantError(
+        f"{len(errors)} of {len(targets)} toys failed: "
+        + "; ".join(str(error) for error in errors)
+    )
+
+
+async def _async_stop_vibration(coordinator: LovenseCoordinator, toy_id: str) -> None:
+    """Stop vibration even while the caller is being cancelled; never raises."""
+    task = coordinator.hass.async_create_task(
+        coordinator.send_command_local(
+            CMD_FUNCTION, action="Vibrate:0", timeSec=0, stopPrevious=0, toy=toy_id
+        ),
+        f"{DOMAIN} ramp stop {toy_id}",
+    )
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The shielded task keeps running; let the cancellation continue.
+        raise
+    except Exception as err:  # noqa: BLE001 - the original error matters more
+        _LOGGER.warning("Could not stop vibration after an interrupted ramp: %s", err)
+
+
 async def _ramp_toy(
     coordinator: LovenseCoordinator, toy_id: str, peak: int, climb: int, hold: int, decay: int
 ) -> None:
-    """Step vibration up to ``peak``, hold it, then step back down to zero."""
+    """Step vibration up to ``peak`` over ``climb`` seconds, hold, then step down.
+
+    Each phase lasts exactly its configured time. If the ramp fails or is
+    cancelled midway, vibration is stopped instead of being left running.
+    """
     steps = min(10, peak)
 
     async def vibrate(level: int) -> None:
@@ -173,17 +225,22 @@ async def _ramp_toy(
             CMD_FUNCTION, action=f"Vibrate:{level}", timeSec=0, stopPrevious=0, toy=toy_id
         )
 
-    for step in range(1, steps + 1):
-        await vibrate(round(peak * step / steps))
-        if climb:
-            await asyncio.sleep(climb / steps)
-    if hold:
-        await asyncio.sleep(hold)
-    for step in range(steps - 1, 0, -1):
-        await vibrate(round(peak * step / steps))
-        if decay:
-            await asyncio.sleep(decay / max(steps - 1, 1))
-    await vibrate(0)
+    finished = False
+    try:
+        for step in range(1, steps + 1):
+            if climb:
+                await asyncio.sleep(climb / steps)
+            await vibrate(round(peak * step / steps))
+        if hold:
+            await asyncio.sleep(hold)
+        for step in range(steps - 1, -1, -1):
+            if decay:
+                await asyncio.sleep(decay / steps)
+            await vibrate(round(peak * step / steps))
+        finished = True
+    finally:
+        if not finished:
+            await _async_stop_vibration(coordinator, toy_id)
 
 
 @callback
@@ -192,7 +249,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def play_pattern(call: ServiceCall) -> None:
         interval = call.data["interval"]
-        for coordinator, toy_id in await _resolve_targets(hass, call):
+
+        async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
             await coordinator.send_command_local(
                 CMD_PATTERN,
                 rule=f"V:1;F:v;S:{interval}#",
@@ -204,8 +262,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 apiVer=2,
             )
 
+        await _async_for_each_target(await _resolve_targets(hass, call), send)
+
     async def play_preset(call: ServiceCall) -> None:
-        for coordinator, toy_id in await _resolve_targets(hass, call):
+        async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
             await coordinator.send_command_local(
                 CMD_PRESET,
                 name=call.data["name"],
@@ -214,8 +274,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 apiVer=1,
             )
 
+        await _async_for_each_target(await _resolve_targets(hass, call), send)
+
     async def send_function(call: ServiceCall) -> None:
-        for coordinator, toy_id in await _resolve_targets(hass, call):
+        async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
             await coordinator.send_command_local(
                 CMD_FUNCTION,
                 action=call.data["action"],
@@ -227,31 +289,28 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 apiVer=1,
             )
 
+        await _async_for_each_target(await _resolve_targets(hass, call), send)
+
     async def stop_all(call: ServiceCall) -> None:
-        for coordinator, toy_id in await _resolve_targets(hass, call):
+        async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
             await coordinator.send_command_local(
                 CMD_FUNCTION, action="Stop", timeSec=0, toy=toy_id, apiVer=1
             )
 
+        await _async_for_each_target(await _resolve_targets(hass, call), send)
+
     async def ramp(call: ServiceCall) -> None:
-        targets = await _resolve_targets(hass, call)
-        results = await asyncio.gather(
-            *(
-                _ramp_toy(
-                    coordinator,
-                    toy_id,
-                    call.data["peak"],
-                    call.data["climb"],
-                    call.data["hold"],
-                    call.data["decay"],
-                )
-                for coordinator, toy_id in targets
-            ),
-            return_exceptions=True,
-        )
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
+        async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
+            await _ramp_toy(
+                coordinator,
+                toy_id,
+                call.data["peak"],
+                call.data["climb"],
+                call.data["hold"],
+                call.data["decay"],
+            )
+
+        await _async_for_each_target(await _resolve_targets(hass, call), send)
 
     handlers: dict[str, Any] = {
         SERVICE_PLAY_PATTERN: play_pattern,
