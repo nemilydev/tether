@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   hacs:
+    # HACS can only validate public repositories, so private copies skip it.
+    if: github.repository == 'nemilydev/tether'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

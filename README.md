@@ -119,17 +119,17 @@ Send one or more actuator actions.
 | Field | Required | Description |
 |---|---|---|
 | `action` | Yes | Comma-separated actions, for example `Vibrate:10,Rotate:5`. Levels are 0–20 (Pump and Depth 0–3). `Stroke:20-80` sets a stroke range and must be combined with `Thrusting`. `Stop` stops everything. |
-| `timeSec` | No | Duration in seconds (0–3600). Defaults to the option above. |
-| `loopRunningSec` | No | Seconds to run in each loop cycle. |
-| `loopPauseSec` | No | Seconds to pause in each loop cycle. |
-| `stopPrevious` | No | Stop actuators not mentioned in this action (default `false`). |
+| `time_sec` | No | Duration in seconds (0–3600). Defaults to the option above. |
+| `loop_running_sec` | No | Seconds to run in each loop cycle. |
+| `loop_pause_sec` | No | Seconds to pause in each loop cycle. |
+| `stop_previous` | No | Stop actuators not mentioned in this action (default `false`). |
 
 ### `tether.play_preset`
 
 | Field | Required | Description |
 |---|---|---|
 | `name` | Yes | `pulse`, `wave`, `fireworks` or `earthquake`. |
-| `timeSec` | No | Duration in seconds (0–3600). |
+| `time_sec` | No | Duration in seconds (0–3600). |
 
 ### `tether.play_pattern`
 
@@ -137,12 +137,12 @@ Send one or more actuator actions.
 |---|---|---|
 | `pattern` | Yes | Semicolon-separated vibration strengths 0–20, up to 50 steps, for example `4;8;12;16;20`. |
 | `interval` | No | Milliseconds per step, 100–5000 (default `1000`). |
-| `timeSec` | No | Duration in seconds (0–3600). |
-| `loopRunningSec` / `loopPauseSec` | No | Loop timing in seconds. |
+| `time_sec` | No | Duration in seconds (0–3600). |
+| `loop_running_sec` / `loop_pause_sec` | No | Loop timing in seconds. |
 
 ### `tether.ramp`
 
-Climb to a peak vibration, hold it, then decay to zero. If the ramp is interrupted, for example because its automation is stopped, vibration is stopped rather than left running.
+Climb to a peak vibration, hold it, then decay to zero. If the ramp is interrupted, for example because its automation is stopped, vibration is stopped rather than left running. Any other command to the toy ends the ramp: Stop, `stop_all` and turning the light off stop it, a slider or light change takes over at the new level, and a new ramp replaces the old one.
 
 | Field | Required | Description |
 |---|---|---|

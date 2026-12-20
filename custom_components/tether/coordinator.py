@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+from collections.abc import Coroutine
 from datetime import timedelta
 from typing import Any
 
@@ -153,6 +154,10 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._preset_timers: dict[str, CALLBACK_TYPE] = {}
         # Serializes read-modify-write command sequences per toy (None: all toys).
         self._command_locks: dict[str | None, asyncio.Lock] = {}
+        # Running ramp per toy, and the ramps ended by a newer command, which
+        # must not send their own stop on top of that command.
+        self._ramp_tasks: dict[str, asyncio.Task[None]] = {}
+        self._superseded_ramps: set[asyncio.Task[None]] = set()
         # Entity keys each platform has created, so removed toys can come back.
         self._entity_trackers: list[set[tuple[str, str]]] = []
         self._reconcile_requested = False
@@ -236,6 +241,8 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for cancel in self._preset_timers.values():
             cancel()
         self._preset_timers.clear()
+        # Not superseded: each ramp stops its own vibration as it ends.
+        self.cancel_ramps(None, superseded=False)
         await super().async_shutdown()
 
     def _local_candidates(self) -> list[tuple[str, bool | None]]:
@@ -353,10 +360,66 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self._command_locks.setdefault(toy_id, asyncio.Lock())
 
     async def send_command_local(self, command: str, **kwargs: Any) -> dict[str, Any]:
-        """Send a command over local LAN, falling back to the cloud API if configured."""
+        """Send a command over local LAN, falling back to the cloud API if configured.
+
+        A command sent to a toy replaces whatever it was doing, so it also ends
+        any ramp running on that toy; otherwise the ramp's next step would undo
+        it, for example restarting vibration right after a stop.
+        """
+        toy_id = str(kwargs["toy"]) if kwargs.get("toy") else None
+        self.cancel_ramps(toy_id)
+        async with self._command_lock(toy_id):
+            return await self._async_send(command, kwargs)
+
+    async def send_ramp_command(self, command: str, **kwargs: Any) -> dict[str, Any]:
+        """Send one step of a running ramp without ending that ramp."""
         toy_id = str(kwargs["toy"]) if kwargs.get("toy") else None
         async with self._command_lock(toy_id):
             return await self._async_send(command, kwargs)
+
+    @callback
+    def cancel_ramps(self, toy_id: str | None, *, superseded: bool = True) -> None:
+        """Cancel the ramp of one toy, or of every toy when ``toy_id`` is None.
+
+        A superseded ramp ends without stopping vibration, since the command
+        that replaced it has already decided what the toy does next.
+        """
+        for target in [toy_id] if toy_id else list(self._ramp_tasks):
+            task = self._ramp_tasks.pop(target, None)
+            if task is None or task.done():
+                continue
+            if superseded:
+                self._superseded_ramps.add(task)
+            task.cancel()
+
+    def ramp_superseded(self) -> bool:
+        """Return whether the running ramp task was replaced by a newer command."""
+        return asyncio.current_task() in self._superseded_ramps
+
+    async def async_run_ramp(
+        self, toy_id: str, ramp: Coroutine[Any, Any, None]
+    ) -> None:
+        """Run a ramp as the toy's only ramp, until it finishes or is replaced.
+
+        Returns normally when a newer command ends the ramp. Cancelling the
+        caller cancels the ramp, which then stops vibration.
+        """
+        self.cancel_ramps(toy_id)
+        task = self.hass.async_create_task(ramp, f"{DOMAIN} ramp {toy_id}")
+        self._ramp_tasks[toy_id] = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            if task in self._superseded_ramps:
+                return
+            raise HomeAssistantError("Ramp was interrupted") from None
+        finally:
+            self._superseded_ramps.discard(task)
+            if self._ramp_tasks.get(toy_id) is task:
+                del self._ramp_tasks[toy_id]
 
     async def _async_send(self, command: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Send one command and record its effect; the caller holds the toy's lock."""
@@ -418,10 +481,12 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         info = dict(device_info)
         toys = info.pop("toys", None)
-        info.pop("utoken", None)
-        self.device_info = info
-        if stored := connection_info_from_callback(info):
-            self._store.async_delay_save(lambda: stored, 1)
+        # Keep only the address fields: commands are sent wherever device_info
+        # points, so a callback must not be able to set keys such as ``host``.
+        connection = connection_info_from_callback(info)
+        if connection.get("domain"):
+            self.device_info = connection
+            self._store.async_delay_save(lambda: connection, 1)
         if toys is not None:
             self._publish_toys(merge_callback_toys(self.toy_data, normalize_toys(toys)))
         else:
@@ -528,6 +593,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             tracked.difference_update({entry for entry in tracked if entry[0] == toy_id})
         self.toy_settings.pop(toy_id, None)
         self._clear_presets(toy_id)
+        self.cancel_ramps(toy_id, superseded=False)
 
     async def send_unified_command(self, toy_id: str, **settings: Any) -> None:
         """Send combined actuator state without stopping unrelated actuators.
@@ -558,6 +624,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not changes:
             raise ValueError("At least one Lovense actuator setting is required")
 
+        self.cancel_ramps(toy_id)
         async with self._command_lock(toy_id):
             state = dict(self.toy_settings.get(toy_id, {}))
             for key in changes:

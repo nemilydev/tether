@@ -346,7 +346,7 @@ async def test_ramp_waits_for_sibling_targets_before_reporting_failure(
         sibling_actions.append(kwargs["action"])
         return {"code": 200}
 
-    with patch.object(local_entry.runtime_data, "send_command_local", side_effect=send):
+    with patch.object(local_entry.runtime_data, "send_ramp_command", side_effect=send):
         task = asyncio.create_task(
             hass.services.async_call(
                 DOMAIN,
@@ -484,6 +484,54 @@ async def test_callback_updates_coordinator(
     assert coordinator.device_info["domain"] == "192-0-2-55.lovense.club"
     assert "utoken" not in coordinator.device_info
     assert coordinator.data["toys"][TOY_ID]["battery"] == 42
+
+
+async def test_callback_cannot_redirect_commands(
+    hass: HomeAssistant,
+    hass_client_no_auth,
+    standard_entry: MockConfigEntry,
+    mock_standard_api: AiohttpClientMocker,
+) -> None:
+    """Only address fields are kept, so ``host`` cannot point commands elsewhere."""
+    await _setup(hass, standard_entry)
+    client = await hass_client_no_auth()
+    response = await client.post(
+        CALLBACK,
+        json={
+            "uid": USER_ID,
+            "utoken": UTOKEN,
+            "domain": "192-0-2-55.lovense.club",
+            "httpsPort": 30010,
+            "host": "198.51.100.7",
+            "port": 80,
+        },
+    )
+    assert response.status == 200
+    coordinator = standard_entry.runtime_data
+    assert coordinator.device_info == {
+        "domain": "192-0-2-55.lovense.club",
+        "httpsPort": 30010,
+    }
+    assert all("198.51.100.7" not in url for url, _ in coordinator._local_candidates())
+
+
+async def test_callback_without_address_keeps_known_address(
+    hass: HomeAssistant,
+    hass_client_no_auth,
+    standard_entry: MockConfigEntry,
+    mock_standard_api: AiohttpClientMocker,
+) -> None:
+    await _setup(hass, standard_entry)
+    coordinator = standard_entry.runtime_data
+    before = dict(coordinator.device_info)
+    client = await hass_client_no_auth()
+    response = await client.post(
+        CALLBACK,
+        json={"uid": USER_ID, "utoken": UTOKEN, "toys": {TOY_ID: toy(battery=42)}},
+    )
+    assert response.status == 200
+    assert coordinator.device_info == before
+    assert coordinator.data["status"] == "connected"
 
 
 async def test_callback_rejected_after_unload(
