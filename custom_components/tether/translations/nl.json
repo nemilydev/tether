@@ -212,8 +212,11 @@
       "oscillate": {
         "name": "Oscilleren"
       },
+      "stroke_start": {
+        "name": "Begin stroke-bereik"
+      },
       "stroke": {
-        "name": "Stroke-bereik"
+        "name": "Einde stroke-bereik"
       },
       "position": {
         "name": "Positie"

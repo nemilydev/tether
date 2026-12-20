@@ -84,7 +84,7 @@ Each toy becomes a device linked to its Tether entry, with entities for the func
 | Light | Stroke | Toy strokes and stroke controls include lights | Thrusting speed 0–20 |
 | Number | Vibrate, Vibrate 1–3, Rotate, Thrusting, Fingering, Suction, Oscillate | Toy reports the function | 0–20 |
 | Number | Pump level, Depth | Toy reports the function | 0–3 |
-| Number | Stroke range | Toy strokes and stroke controls include numbers | 0–100 |
+| Number | Stroke range start, Stroke range end | Toy strokes and stroke controls include numbers | 0–100; the range always spans at least 20 and takes effect while the toy is thrusting |
 | Number | Position | Solace models, or toys reporting stroke/position functions | 0–100 |
 | Select | Preset | Always | pulse, wave, fireworks, earthquake |
 | Button | Stop | Always | Stops every actuator on the toy |
@@ -92,6 +92,10 @@ Each toy becomes a device linked to its Tether entry, with entities for the func
 | Sensor | Battery (diagnostic) | Always | 0–100% |
 
 Control entities become unavailable while their toy is disconnected.
+
+Lights, numbers and the preset selector show what Tether last told the toy to do, so they stay in step with each other, with services and with the Stop button. Timed commands (`time_sec`), patterns and changes made in the Lovense Remote app are not tracked: after those, the controls show the actuator as off.
+
+Toys you remove from Lovense Remote keep their device in Home Assistant. Delete it from the device page (⋮ → **Delete**); a toy that is still listed in Lovense Remote cannot be deleted, since it would come straight back.
 
 ## Options
 
@@ -138,7 +142,7 @@ Send one or more actuator actions.
 
 ### `tether.ramp`
 
-Climb to a peak vibration, hold it, then decay to zero.
+Climb to a peak vibration, hold it, then decay to zero. If the ramp is interrupted, for example because its automation is stopped, vibration is stopped rather than left running.
 
 | Field | Required | Description |
 |---|---|---|
@@ -147,7 +151,7 @@ Climb to a peak vibration, hold it, then decay to zero.
 
 ### `tether.stop_all`
 
-Immediately stop every actuator on the targeted toys.
+Immediately stop every actuator on the targeted toys. Every toy is sent the stop even if another one fails; failures are reported afterwards.
 
 ### Example
 
@@ -171,7 +175,7 @@ Any toy that Lovense Remote lists, including Lush, Edge, Nora, Domi, Max (includ
 - **"Failed to connect" during local setup.** Check that Game Mode → Enable LAN is on, that the IP and port match what Lovense Remote shows, and that the phone is awake and on the same network as Home Assistant. Some guest Wi-Fi networks block device-to-device traffic.
 - **Toys are unavailable after Home Assistant starts.** Tether keeps polling when Lovense Remote cannot be reached at startup. Open Lovense Remote and check the network connection; toys become available when it responds again. Other API errors can still cause setup to retry and are reported in the integration settings.
 - **Pairing never completes.** Open `https://<your-callback-host>/api/tether/callback` from your phone's mobile data. A `405 Method Not Allowed` response means the URL is reachable. Make sure the dashboard callback URL matches the one entered in Tether exactly.
-- **Logs show "Rejected Lovense callback with unknown credentials".** The callback came from a QR code of a removed or reconfigured entry. Pair again with the current QR code.
+- **Logs show "Rejected Lovense callback with unknown credentials".** The callback came from a QR code of a removed or reconfigured entry. Pair again with the current QR code. To keep the log readable, this warning appears at most every five minutes, with a count of the requests rejected in between.
 - **Toys are unavailable.** The toy is disconnected from Lovense Remote, or Lovense Remote is closed. The Connectivity sensor shows the toy's state.
 - **Reporting an issue.** Download diagnostics from the integration's menu and attach them to an [issue](https://github.com/nemilydev/tether/issues). Diagnostics redact tokens, user IDs, callback URLs, addresses and toy identifiers.
 
@@ -184,7 +188,7 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-The [Validate workflow](.github/workflows/validate.yml) runs hassfest, HACS validation and the test suite on every push and pull request.
+The [Validate workflow](.github/workflows/validate.yml) runs hassfest, HACS validation and the test suite on every push and pull request, against both the latest Home Assistant and the oldest supported release (2025.2). To run the suite against that release locally, use Python 3.13 and `requirements_test_min.txt`.
 
 ### Publishing a release
 

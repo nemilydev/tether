@@ -8,15 +8,22 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
-    CMD_FUNCTION,
-    CMD_POSITION,
     FUNCTION_LIMITS,
     STROKE_CONTROL_BOTH,
     STROKE_CONTROL_NUMBERS,
 )
 from .coordinator import LovenseCoordinator, TetherConfigEntry
 from .entity import EntityFactories, TetherEntity, async_setup_toy_entities
-from .utils import parse_toy_functions, stroke_control_type, supports_position_control
+from .utils import (
+    ACTION_TO_ACTUATOR,
+    parse_stroke_range,
+    parse_toy_functions,
+    stroke_control_type,
+    supports_position_control,
+)
+
+# Lovense requires stroke ranges to span at least this much of 0-100.
+STROKE_MIN_SPAN = 20
 
 PARALLEL_UPDATES = 0
 
@@ -36,7 +43,14 @@ async def async_setup_entry(
     def build(toy_id: str, toy_info: dict[str, Any]) -> EntityFactories:
         factories: dict[str, Any] = {}
         for function in sorted(set(parse_toy_functions(toy_info)) & FUNCTION_LIMITS.keys()):
-            if function == "Stroke" and not stroke_numbers:
+            if function == "Stroke":
+                if stroke_numbers:
+                    factories["stroke_start"] = lambda: TetherStrokeNumber(
+                        coordinator, toy_id, toy_info, upper=False
+                    )
+                    factories["stroke"] = lambda: TetherStrokeNumber(
+                        coordinator, toy_id, toy_info, upper=True
+                    )
                 continue
             factories[function.lower()] = (
                 lambda function=function: TetherFunctionNumber(
@@ -56,11 +70,14 @@ class TetherNumber(TetherEntity, NumberEntity):
     _attr_mode = NumberMode.SLIDER
     _attr_native_min_value = 0
     _attr_native_step = 1
-    _attr_native_value = 0
 
 
 class TetherFunctionNumber(TetherNumber):
-    """Level control for one Lovense function such as Vibrate1 or Rotate."""
+    """Level control for one Lovense function such as Vibrate1 or Rotate.
+
+    The value is the level Tether last commanded and still assumes running, so
+    stops, services and lights that change the same function are reflected.
+    """
 
     def __init__(
         self,
@@ -71,29 +88,73 @@ class TetherFunctionNumber(TetherNumber):
     ) -> None:
         super().__init__(coordinator, toy_id, toy_info, function.lower())
         self.function = function
+        self._field = ACTION_TO_ACTUATOR[function]
         self._attr_native_max_value = FUNCTION_LIMITS[function]
 
+    @property
+    def native_value(self) -> int:
+        try:
+            return int(self.settings.get(self._field) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     async def async_set_native_value(self, value: float) -> None:
-        level = int(value)
-        if self.function == "Stroke":
-            # Lovense requires a thrust speed alongside the stroke range.
-            thrusting = max(
-                1, int(self.coordinator.toy_settings.get(self.toy_id, {}).get("thrusting", 1))
-            )
-            action = f"Stroke:{level},Thrusting:{thrusting}"
-        else:
-            action = f"{self.function}:{level}"
-        await self.coordinator.send_command_local(
-            CMD_FUNCTION, action=action, timeSec=0, stopPrevious=0, toy=self.toy_id
+        await self.coordinator.send_unified_command(
+            self.toy_id, **{self._field: int(value)}
         )
-        self._attr_native_value = level
-        self.async_write_ha_state()
+
+
+class TetherStrokeNumber(TetherNumber):
+    """One end of the stroke range (0-100) that shapes an active thrust.
+
+    Lovense only accepts a ``lower-upper`` range spanning at least 20 together
+    with a thrust speed, so moving one end pushes the other when needed, and a
+    range set while the toy is not thrusting is applied once it starts.
+    """
+
+    _attr_native_max_value = 100
+
+    def __init__(
+        self,
+        coordinator: LovenseCoordinator,
+        toy_id: str,
+        toy_info: dict[str, Any],
+        *,
+        upper: bool,
+    ) -> None:
+        super().__init__(coordinator, toy_id, toy_info, "stroke" if upper else "stroke_start")
+        self._upper = upper
+        if upper:
+            self._attr_native_min_value = STROKE_MIN_SPAN
+        else:
+            self._attr_native_max_value = 100 - STROKE_MIN_SPAN
+
+    @property
+    def _range(self) -> tuple[int, int]:
+        return parse_stroke_range(self.settings.get("stroke_range")) or (0, 100)
+
+    @property
+    def native_value(self) -> int:
+        return self._range[1 if self._upper else 0]
+
+    async def async_set_native_value(self, value: float) -> None:
+        lower, upper = self._range
+        if self._upper:
+            upper = max(STROKE_MIN_SPAN, min(100, int(value)))
+            lower = min(lower, upper - STROKE_MIN_SPAN)
+        else:
+            lower = max(0, min(100 - STROKE_MIN_SPAN, int(value)))
+            upper = max(upper, lower + STROKE_MIN_SPAN)
+        await self.coordinator.send_unified_command(
+            self.toy_id, stroke_range=f"{lower}-{upper}"
+        )
 
 
 class TetherPositionNumber(TetherNumber):
     """Absolute stroke position (0-100) for toys that support Position."""
 
     _attr_native_max_value = 100
+    _attr_native_value = 0
 
     def __init__(
         self, coordinator: LovenseCoordinator, toy_id: str, toy_info: dict[str, Any]
@@ -101,8 +162,6 @@ class TetherPositionNumber(TetherNumber):
         super().__init__(coordinator, toy_id, toy_info, "position")
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.coordinator.send_command_local(
-            CMD_POSITION, value=str(int(value)), toy=self.toy_id
-        )
+        await self.coordinator.send_unified_command(self.toy_id, position=int(value))
         self._attr_native_value = int(value)
         self.async_write_ha_state()

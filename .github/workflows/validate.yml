@@ -37,3 +37,16 @@ jobs:
           cache-dependency-path: requirements_test.txt
       - run: python -m pip install -r requirements_test.txt
       - run: python -m pytest -v
+
+  tests-minimum:
+    # The oldest Home Assistant release declared in hacs.json.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements_test_min.txt
+      - run: python -m pip install -r requirements_test_min.txt
+      - run: python -m pytest -v
