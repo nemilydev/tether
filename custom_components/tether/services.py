@@ -196,7 +196,7 @@ async def _async_for_each_target(
 async def _async_stop_vibration(coordinator: LovenseCoordinator, toy_id: str) -> None:
     """Stop vibration even while the caller is being cancelled; never raises."""
     task = coordinator.hass.async_create_task(
-        coordinator.send_command_local(
+        coordinator.send_ramp_command(
             CMD_FUNCTION, action="Vibrate:0", timeSec=0, stopPrevious=0, toy=toy_id
         ),
         f"{DOMAIN} ramp stop {toy_id}",
@@ -217,11 +217,12 @@ async def _ramp_toy(
 
     Each phase lasts exactly its configured time. If the ramp fails or is
     cancelled midway, vibration is stopped instead of being left running.
+    Any other command sent to the toy ends the ramp.
     """
     steps = min(10, peak)
 
     async def vibrate(level: int) -> None:
-        await coordinator.send_command_local(
+        await coordinator.send_ramp_command(
             CMD_FUNCTION, action=f"Vibrate:{level}", timeSec=0, stopPrevious=0, toy=toy_id
         )
 
@@ -239,7 +240,9 @@ async def _ramp_toy(
             await vibrate(round(peak * step / steps))
         finished = True
     finally:
-        if not finished:
+        # A ramp replaced by a newer command, such as Stop or a slider change,
+        # leaves the toy to that command instead of stopping it again.
+        if not finished and not coordinator.ramp_superseded():
             await _async_stop_vibration(coordinator, toy_id)
 
 
@@ -301,13 +304,16 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def ramp(call: ServiceCall) -> None:
         async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
-            await _ramp_toy(
-                coordinator,
+            await coordinator.async_run_ramp(
                 toy_id,
-                call.data["peak"],
-                call.data["climb"],
-                call.data["hold"],
-                call.data["decay"],
+                _ramp_toy(
+                    coordinator,
+                    toy_id,
+                    call.data["peak"],
+                    call.data["climb"],
+                    call.data["hold"],
+                    call.data["decay"],
+                ),
             )
 
         await _async_for_each_target(await _resolve_targets(hass, call), send)

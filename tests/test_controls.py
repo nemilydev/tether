@@ -234,6 +234,113 @@ async def test_cancelled_ramp_stops_vibration(
     assert hass.states.get(light).state == "off"
 
 
+def _start_ramp(hass: HomeAssistant, light: str, **timing: int) -> asyncio.Task:
+    return hass.async_create_task(
+        hass.services.async_call(
+            DOMAIN,
+            "ramp",
+            {"entity_id": light, "peak": 20, "climb": 0, "hold": 300, "decay": 0, **timing},
+            blocking=True,
+        )
+    )
+
+
+async def _wait_for_commands(aioclient_mock: AiohttpClientMocker, count: int) -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if len(_commands(aioclient_mock)) >= count:
+            return
+    raise AssertionError(f"Expected {count} commands, got {len(_commands(aioclient_mock))}")
+
+
+@pytest.mark.parametrize(
+    ("service", "platform", "key", "data"),
+    [
+        (f"{DOMAIN}.stop_all", "light", "vibration", {}),
+        ("button.press", "button", "stop", {}),
+        ("light.turn_off", "light", "vibration", {}),
+    ],
+)
+async def test_stop_ends_running_ramp(
+    hass: HomeAssistant,
+    local_entry: MockConfigEntry,
+    mock_local_api: AiohttpClientMocker,
+    service: str,
+    platform: str,
+    key: str,
+    data: dict[str, Any],
+) -> None:
+    """A stop must not be undone by the ramp's next step."""
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    task = _start_ramp(hass, light, hold=0, decay=10)
+    await _wait_for_commands(mock_local_api, 10)
+    domain, name = service.split(".")
+    await hass.services.async_call(
+        domain,
+        name,
+        {"entity_id": _entity_id(hass, platform, local_entry, key), **data},
+        blocking=True,
+    )
+    sent = len(_commands(mock_local_api))
+    # The ramp service returns normally once a stop replaces it.
+    await asyncio.wait_for(task, timeout=1)
+    await hass.async_block_till_done()
+    assert len(_commands(mock_local_api)) == sent
+    assert _commands(mock_local_api)[-1]["action"] in {"Stop", "Vibrate:0"}
+    assert hass.states.get(light).state == "off"
+
+
+async def test_manual_command_replaces_ramp_without_stopping_it(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    """A slider change ends the ramp, and the ramp does not stop the new level."""
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    task = _start_ramp(hass, light)
+    await _wait_for_commands(mock_local_api, 10)
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": light, "brightness": 128}, blocking=True
+    )
+    await asyncio.wait_for(task, timeout=1)
+    await hass.async_block_till_done()
+    assert _commands(mock_local_api)[-1]["action"] == "Vibrate:10"
+    assert hass.states.get(light).state == "on"
+
+
+async def test_new_ramp_replaces_running_ramp(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    first = _start_ramp(hass, light)
+    await _wait_for_commands(mock_local_api, 10)
+    second = _start_ramp(hass, light, peak=4)
+    await asyncio.wait_for(first, timeout=1)
+    await _wait_for_commands(mock_local_api, 14)
+    actions = [command["action"] for command in _commands(mock_local_api)[10:]]
+    assert actions == ["Vibrate:1", "Vibrate:2", "Vibrate:3", "Vibrate:4"]
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    await hass.async_block_till_done()
+    assert _commands(mock_local_api)[-1]["action"] == "Vibrate:0"
+
+
+async def test_unload_stops_running_ramp(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    task = _start_ramp(hass, light)
+    await _wait_for_commands(mock_local_api, 10)
+    assert await hass.config_entries.async_unload(local_entry.entry_id)
+    with pytest.raises(HomeAssistantError, match="interrupted"):
+        await asyncio.wait_for(task, timeout=1)
+    await hass.async_block_till_done()
+    assert _commands(mock_local_api)[-1]["action"] == "Vibrate:0"
+
+
 async def test_ramp_with_peak_one_still_decays(
     hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
 ) -> None:
