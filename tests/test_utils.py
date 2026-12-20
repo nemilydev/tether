@@ -10,6 +10,7 @@ from custom_components.tether.utils import (
     merge_callback_toys,
     next_actuator_state,
     normalize_toys,
+    parse_stroke_range,
     parse_toy_functions,
     stroke_control_type,
 )
@@ -158,17 +159,43 @@ class ActuatorStateTests(unittest.TestCase):
         for command in ("Preset", "Pattern", "Position"):
             self.assertEqual(next_actuator_state(state, command, {"stopPrevious": 0}), {})
 
-    def test_untracked_actions_leave_state_alone(self) -> None:
+    def test_other_functions_are_tracked_alongside(self) -> None:
         self.assertEqual(
             next_actuator_state(
                 {"vibration": 5}, "Function", {"action": "Rotate:7", "stopPrevious": 0}
             ),
+            {"vibration": 5, "rotate": 7},
+        )
+
+    def test_unknown_actions_leave_state_alone(self) -> None:
+        self.assertEqual(
+            next_actuator_state(
+                {"vibration": 5}, "Function", {"action": "Twirl:7", "stopPrevious": 0}
+            ),
             {"vibration": 5},
         )
 
-    def test_actions_overlapping_tracked_actuators_clear_state(self) -> None:
+    def test_vibrate_and_single_motors_make_each_other_stale(self) -> None:
+        self.assertEqual(
+            next_actuator_state(
+                {"vibration": 5, "thrusting": 8},
+                "Function",
+                {"action": "Vibrate1:3", "stopPrevious": 0},
+            ),
+            {"thrusting": 8, "vibrate1": 3},
+        )
+        self.assertEqual(
+            next_actuator_state(
+                {"vibrate1": 3, "vibrate2": 4},
+                "Function",
+                {"action": "Vibrate:6", "stopPrevious": 0},
+            ),
+            {"vibration": 6},
+        )
+
+    def test_actions_overlapping_every_actuator_clear_state(self) -> None:
         state = {"vibration": 5, "thrusting": 8}
-        for action in ("All:0", "Vibrate1:0", "Rotate:3,All:0"):
+        for action in ("All:0", "Vibrate4:0", "Rotate:3,All:0"):
             with self.subTest(action=action):
                 self.assertEqual(
                     next_actuator_state(
@@ -176,6 +203,14 @@ class ActuatorStateTests(unittest.TestCase):
                     ),
                     {},
                 )
+
+
+class StrokeRangeTests(unittest.TestCase):
+    def test_parses_valid_ranges_only(self) -> None:
+        self.assertEqual(parse_stroke_range("20-80"), (20, 80))
+        for value in (None, "", "50", "a-b", "20-"):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_stroke_range(value))
 
 
 if __name__ == "__main__":

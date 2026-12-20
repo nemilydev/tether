@@ -15,8 +15,10 @@ from .coordinator import (
     LovenseConnectionUnavailable,
     LovenseCoordinator,
     TetherConfigEntry,
+    active_coordinator,
     connection_store,
 )
+from .entity import async_create_hub_device, toy_id_from_device
 from .services import async_setup_services
 from .views import async_setup_views
 
@@ -46,13 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> bo
     await coordinator.async_load_connection_info()
     entry.runtime_data = coordinator
 
-    dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, entry.entry_id)},
-        manufacturer="Lovense",
-        model="Lovense Remote",
-        name=entry.title,
-    )
+    async_create_hub_device(hass, entry)
 
     try:
         await coordinator.async_config_entry_first_refresh()
@@ -79,3 +75,23 @@ async def async_reload_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> N
 async def async_remove_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> None:
     """Delete the stored Lovense Remote address with its config entry."""
     await connection_store(hass, entry.entry_id).async_remove()
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: TetherConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Let the user delete a toy that Lovense Remote no longer lists.
+
+    The Lovense Remote hub device and toys that are still listed stay, since
+    they would only be recreated.
+    """
+    toy_id = toy_id_from_device(entry.entry_id, device_entry)
+    if toy_id is None:
+        return False
+    coordinator = active_coordinator(entry)
+    if coordinator is None:
+        return True
+    if toy_id in coordinator.toy_data:
+        return False
+    coordinator.forget_toy(toy_id)
+    return True

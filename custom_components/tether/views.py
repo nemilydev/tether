@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import aiohttp
@@ -34,6 +35,9 @@ _LOVENSE_DOMAIN = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _PORT_KEYS = ("httpsPort", "httpPort", "wsPort", "wssPort")
+# The endpoint is public, so rejected requests are logged as warnings at most
+# this often to keep anyone from flooding the log.
+_REJECTION_LOG_INTERVAL = 300  # seconds
 
 
 def _secure_equal(left: str, right: str) -> bool:
@@ -66,6 +70,24 @@ class LovenseCallbackView(HomeAssistantView):
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
+        self._last_rejection_warning: float | None = None
+        self._suppressed_rejections = 0
+
+    def _log_rejection(self) -> None:
+        now = time.monotonic()
+        if (
+            self._last_rejection_warning is not None
+            and now - self._last_rejection_warning < _REJECTION_LOG_INTERVAL
+        ):
+            self._suppressed_rejections += 1
+            _LOGGER.debug("Rejected Lovense callback with unknown or ambiguous credentials")
+            return
+        suppressed, self._suppressed_rejections = self._suppressed_rejections, 0
+        self._last_rejection_warning = now
+        _LOGGER.warning(
+            "Rejected Lovense callback with unknown or ambiguous credentials%s",
+            f" ({suppressed} more since the last warning)" if suppressed else "",
+        )
 
     async def post(self, request: web.Request) -> web.Response:
         """Handle a Lovense Remote callback."""
@@ -104,7 +126,7 @@ class LovenseCallbackView(HomeAssistantView):
         retry_entries = self._matching_retry_entries(user_id, utoken)
         pending = self._find_pending_pairing(user_id, utoken)
         if len(coordinators) + len(retry_entries) + (pending is not None) != 1:
-            _LOGGER.warning("Rejected Lovense callback with unknown or ambiguous credentials")
+            self._log_rejection()
             return web.Response(text="Unauthorized callback", status=401)
         coordinator = coordinators[0] if coordinators else None
         retry_entry = retry_entries[0] if retry_entries else None
@@ -133,11 +155,14 @@ class LovenseCallbackView(HomeAssistantView):
         if retry_entry is not None:
             # Retrying entries have no active coordinator; save only the address
             # for the next setup attempt without starting polling or commands.
+            # A new address is worth retrying setup right away instead of
+            # waiting out the retry backoff.
             connection_info = connection_info_from_callback(update)
             if connection_info.get("domain"):
-                await connection_store(self.hass, retry_entry.entry_id).async_save(
-                    connection_info
-                )
+                store = connection_store(self.hass, retry_entry.entry_id)
+                if await store.async_load() != connection_info:
+                    await store.async_save(connection_info)
+                    self.hass.config_entries.async_schedule_reload(retry_entry.entry_id)
         elif pending is not None:
             pending["connection_info"] = connection_info_from_callback(update)
             pending["event"].set()

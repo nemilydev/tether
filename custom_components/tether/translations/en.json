@@ -212,8 +212,11 @@
       "oscillate": {
         "name": "Oscillate"
       },
+      "stroke_start": {
+        "name": "Stroke range start"
+      },
       "stroke": {
-        "name": "Stroke range"
+        "name": "Stroke range end"
       },
       "position": {
         "name": "Position"

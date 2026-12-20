@@ -1,0 +1,2 @@
+# Home Assistant 2025.2.0, the oldest release Tether supports (hacs.json); Python 3.13.
+pytest-homeassistant-custom-component==0.13.210

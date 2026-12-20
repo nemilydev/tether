@@ -27,15 +27,39 @@ ACTUATOR_ACTIONS: tuple[tuple[str, str], ...] = (
     ("stroke_range", "Stroke"),
     ("thrusting", "Thrusting"),
     ("pump", "Pump"),
+    ("rotate", "Rotate"),
+    ("fingering", "Fingering"),
+    ("suction", "Suction"),
+    ("depth", "Depth"),
+    ("oscillate", "Oscillate"),
+    ("vibrate1", "Vibrate1"),
+    ("vibrate2", "Vibrate2"),
+    ("vibrate3", "Vibrate3"),
 )
-_ACTION_TO_ACTUATOR = {action: key for key, action in ACTUATOR_ACTIONS}
+ACTION_TO_ACTUATOR: dict[str, str] = {action: key for key, action in ACTUATOR_ACTIONS}
+# Vibrate drives every motor and VibrateN one of them, so setting either makes
+# the other's last known level stale.
+_MOTORS = ("vibrate1", "vibrate2", "vibrate3")
+ACTUATOR_OVERLAPS: dict[str, tuple[str, ...]] = {
+    "vibration": _MOTORS,
+    **{motor: ("vibration",) for motor in _MOTORS},
+}
 
 
-def _overlaps_tracked_actuator(name: str) -> bool:
-    """Return whether an untracked action, such as All or Vibrate1, moves a tracked one."""
-    if name in _ACTION_TO_ACTUATOR:
+def _overlaps_every_actuator(name: str) -> bool:
+    """Return whether an unmodelled action, such as All or Vibrate4, may move any actuator."""
+    if name in ACTION_TO_ACTUATOR:
         return False
-    return name == "All" or name.rstrip("0123456789") in _ACTION_TO_ACTUATOR
+    return name == "All" or name.rstrip("0123456789") in ACTION_TO_ACTUATOR
+
+
+def parse_stroke_range(value: Any) -> tuple[int, int] | None:
+    """Parse a ``lower-upper`` stroke range, returning ``None`` when malformed."""
+    lower, separator, upper = str(value or "").partition("-")
+    try:
+        return (int(lower), int(upper)) if separator else None
+    except ValueError:
+        return None
 
 
 def normalize_toys(payload: Any, *, strict: bool = False) -> dict[str, dict[str, Any]]:
@@ -206,7 +230,7 @@ def next_actuator_state(
     if action == "Stop":
         return {}
     parts = [part.strip().partition(":") for part in action.split(",")]
-    if any(_overlaps_tracked_actuator(name) for name, _, _ in parts):
+    if any(_overlaps_every_actuator(name) for name, _, _ in parts):
         return {}
     keeps_previous = payload.get("stopPrevious", 1) in (0, "0")
     next_state = dict(state) if keeps_previous else {}
@@ -215,15 +239,14 @@ def next_actuator_state(
         or _int_or_zero(payload.get("loopRunningSec")) > 0
     )
     for name, separator, value in parts:
-        key = _ACTION_TO_ACTUATOR.get(name)
+        key = ACTION_TO_ACTUATOR.get(name)
         if key is None or not separator:
             continue
+        for stale in (key, *ACTUATOR_OVERLAPS.get(key, ())):
+            next_state.pop(stale, None)
         if transient:
-            next_state.pop(key, None)
-        elif key == "stroke_range":
-            next_state[key] = value
-        else:
-            next_state[key] = _int_or_zero(value)
+            continue
+        next_state[key] = value if key == "stroke_range" else _int_or_zero(value)
     return next_state
 
 
