@@ -48,7 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> bo
     await coordinator.async_load_connection_info()
     entry.runtime_data = coordinator
 
-    async_create_hub_device(hass, entry)
+    coordinator.hub_device_id = async_create_hub_device(hass, entry).id
 
     try:
         await coordinator.async_config_entry_first_refresh()
@@ -63,12 +63,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> bo
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> bool:
-    """Unload a config entry; the coordinator shuts itself down with the entry."""
+    """Unload a config entry.
+
+    The coordinator registers its own shutdown with the entry, which stops
+    polling, callback reconciliation, preset timers and ramps after this.
+    """
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> None:
-    """Reload the entry after its options change."""
+    """Reload the entry after its options change.
+
+    Reconfigure flows change the entry data and schedule their own reload, and
+    a new title needs none, so only an options-only change reloads here.
+    """
+    coordinator = active_coordinator(entry)
+    if (
+        coordinator is None
+        or dict(entry.data) != coordinator.config
+        or dict(entry.options) == coordinator.options
+    ):
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

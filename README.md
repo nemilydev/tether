@@ -67,7 +67,7 @@ Use this when Home Assistant cannot reach Lovense Remote directly, or to use Lov
 3. In Tether, choose **Lovense Standard API** and enter the developer token, a user ID of your choice (for example `home-assistant`), a display name, and the same callback URL.
 4. Tether shows the pairing QR code. Scan it with the Lovense Remote mobile app, or enter the shown code in Lovense Remote for PC, then select **Submit**. QR codes expire after 4 hours.
 
-Tether waits for Lovense Remote's pairing callback so it can confirm the link and remember the app's address across restarts. If your callback URL is not reachable yet, tick **Continue without waiting for the callback**; Tether then uses the Lovense cloud API until the first callback arrives.
+Tether waits for Lovense Remote's pairing callback so it can confirm the link and remember the app's address across restarts. If your callback URL is not reachable yet, tick **Continue without waiting for the callback**; Tether then reads toys and sends commands through the Lovense cloud API until the first callback arrives.
 
 #### Callback security
 
@@ -79,17 +79,17 @@ Each toy becomes a device linked to its Tether entry, with entities for the func
 
 | Platform | Entity | Created when | Range |
 |---|---|---|---|
-| Light | Vibration | Toy reports Vibrate | Brightness 0–100%, effects: pulse, wave, fireworks, earthquake |
+| Light | Vibration | Toy reports Vibrate or any of Vibrate 1–3 (drives every motor) | Brightness 0–100%, effects: pulse, wave, fireworks, earthquake |
 | Light | Pump | Toy has a pump (Max 2) | 0–3 |
 | Light | Stroke | Toy strokes and stroke controls include lights | Thrusting speed 0–20 |
 | Number | Vibrate, Vibrate 1–3, Rotate, Thrusting, Fingering, Suction, Oscillate | Toy reports the function | 0–20 |
 | Number | Pump level, Depth | Toy reports the function | 0–3 |
 | Number | Stroke range start, Stroke range end | Toy strokes and stroke controls include numbers | 0–100; the range always spans at least 20 and takes effect while the toy is thrusting |
-| Number | Position | Solace models, or toys reporting stroke/position functions | 0–100 |
+| Number | Position | Solace Pro, or toys reporting the Position function | 0–100 |
 | Select | Preset | Always | pulse, wave, fireworks, earthquake |
 | Button | Stop | Always | Stops every actuator on the toy |
 | Binary sensor | Connectivity (diagnostic) | Always | Whether the toy is connected to Lovense Remote |
-| Sensor | Battery (diagnostic) | Always | 0–100% |
+| Sensor | Battery (diagnostic) | Toy reports a battery level | 0–100% |
 
 Control entities become unavailable while their toy is disconnected.
 
@@ -104,7 +104,7 @@ Open **Settings → Devices & services → Tether → Configure** to change:
 | Option | Default | Description |
 |---|---|---|
 | Polling interval | 30 s | How often toy state is read (5–3600 s). |
-| Default command duration | 0 s | Duration for commands that do not set one; `0` runs until stopped. |
+| Default command duration | 0 s | Duration for commands that do not set one; `0` runs until stopped, otherwise at least 2 s. |
 | Verify TLS certificates | Off for local, on for Standard API | Verify HTTPS certificates when talking to Lovense Remote. |
 | Stroke controls | Lights | Expose stroking toys as lights, numbers, or both. |
 
@@ -119,9 +119,9 @@ Send one or more actuator actions.
 | Field | Required | Description |
 |---|---|---|
 | `action` | Yes | Comma-separated actions, for example `Vibrate:10,Rotate:5`. Levels are 0–20 (Pump and Depth 0–3). `Stroke:20-80` sets a stroke range and must be combined with `Thrusting`. `Stop` stops everything. |
-| `time_sec` | No | Duration in seconds (0–3600). Defaults to the option above. |
-| `loop_running_sec` | No | Seconds to run in each loop cycle. |
-| `loop_pause_sec` | No | Seconds to pause in each loop cycle. |
+| `time_sec` | No | Duration in seconds: `0` runs until stopped, otherwise 2–3600. Defaults to the option above. |
+| `loop_running_sec` | No | Seconds to run in each loop cycle (`0` or at least 2). |
+| `loop_pause_sec` | No | Seconds to pause in each loop cycle (`0` or at least 2). |
 | `stop_previous` | No | Stop actuators not mentioned in this action (default `false`). |
 
 ### `tether.play_preset`
@@ -129,16 +129,17 @@ Send one or more actuator actions.
 | Field | Required | Description |
 |---|---|---|
 | `name` | Yes | `pulse`, `wave`, `fireworks` or `earthquake`. |
-| `time_sec` | No | Duration in seconds (0–3600). |
+| `time_sec` | No | Duration in seconds: `0` runs until stopped, otherwise 2–3600. |
 
 ### `tether.play_pattern`
 
 | Field | Required | Description |
 |---|---|---|
-| `pattern` | Yes | Semicolon-separated vibration strengths 0–20, up to 50 steps, for example `4;8;12;16;20`. |
-| `interval` | No | Milliseconds per step, 100–5000 (default `1000`). |
-| `time_sec` | No | Duration in seconds (0–3600). |
-| `loop_running_sec` / `loop_pause_sec` | No | Loop timing in seconds. |
+| `pattern` | Yes | Semicolon-separated strengths 0–20, up to 50 steps, for example `4;8;12;16;20`. |
+| `functions` | No | Functions the pattern drives: `v` vibrate, `r` rotate, `p` pump, `t` thrusting, `f` fingering, `s` suction, `d` depth, `o` oscillate (default `v`). |
+| `interval` | No | Milliseconds per step, 101–5000 (default `1000`). |
+| `time_sec` | No | Duration in seconds: `0` runs until stopped, otherwise 2–3600. |
+| `loop_running_sec` / `loop_pause_sec` | No | Loop timing in seconds (`0` or at least 2). Lovense documents looping only for functions, so it may have no effect on patterns. |
 
 ### `tether.ramp`
 
@@ -148,6 +149,7 @@ Climb to a peak vibration, hold it, then decay to zero. If the ramp is interrupt
 |---|---|---|
 | `peak` | No | Peak vibration 1–20 (default `20`). |
 | `climb` / `hold` / `decay` | No | Seconds for each phase, 0–300 (default `30` each). |
+| `wait` | No | Keep the action running until the ramp ends (default `true`). Set `false` to start the ramp in the background so a script or automation continues right away; stopping the automation then no longer ends the ramp (Stop, another command or unloading the entry still do), and failures are only logged. |
 
 ### `tether.stop_all`
 
@@ -177,7 +179,7 @@ Any toy that Lovense Remote lists, including Lush, Edge, Nora, Domi, Max (includ
 - **Pairing never completes.** Open `https://<your-callback-host>/api/tether/callback` from your phone's mobile data. A `405 Method Not Allowed` response means the URL is reachable. Make sure the dashboard callback URL matches the one entered in Tether exactly.
 - **Logs show "Rejected Lovense callback with unknown credentials".** The callback came from a QR code of a removed or reconfigured entry. Pair again with the current QR code. To keep the log readable, this warning appears at most every five minutes, with a count of the requests rejected in between.
 - **Toys are unavailable.** The toy is disconnected from Lovense Remote, or Lovense Remote is closed. The Connectivity sensor shows the toy's state.
-- **Reporting an issue.** Download diagnostics from the integration's menu and attach them to an [issue](https://github.com/nemilydev/tether/issues). Diagnostics redact tokens, user IDs, callback URLs, addresses and toy identifiers.
+- **Reporting an issue.** Download diagnostics from the integration's menu and attach them to an [issue](https://github.com/nemilydev/tether/issues). Diagnostics include the actuator levels and preset Tether assumes each toy is running, and redact tokens, user IDs, callback URLs, addresses and toy identifiers.
 
 ## Development
 
@@ -193,9 +195,11 @@ The [Validate workflow](.github/workflows/validate.yml) runs hassfest, HACS vali
 ### Publishing a release
 
 Update the version in `custom_components/tether/manifest.json`, then publish a
-GitHub release with the matching tag (for example `v1.0.3`). The
+GitHub release with the matching tag (for example `v1.0.5`). The
 [Release workflow](.github/workflows/release.yml) packages the integration files
-at the ZIP root and uploads `tether.zip` to that release. Keep this asset name
+at the ZIP root and uploads `tether.zip` to that release. It fails without
+uploading anything if the tag, minus a leading `v`, differs from the manifest
+version. Keep this asset name
 aligned with `filename` in `hacs.json` so HACS installs the counted asset.
 
 ## Origin

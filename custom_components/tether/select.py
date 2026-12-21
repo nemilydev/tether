@@ -44,6 +44,6 @@ class TetherPresetSelect(TetherEntity, SelectEntity):
         return self.coordinator.toy_presets.get(self.toy_id)
 
     async def async_select_option(self, option: str) -> None:
-        await self.coordinator.send_command_local(
+        await self.coordinator.send_command(
             CMD_PRESET, name=option, timeSec=0, toy=self.toy_id
         )

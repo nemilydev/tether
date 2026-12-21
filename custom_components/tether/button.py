@@ -37,6 +37,6 @@ class TetherStopButton(TetherEntity, ButtonEntity):
         super().__init__(coordinator, toy_id, toy_info, "stop")
 
     async def async_press(self) -> None:
-        await self.coordinator.send_command_local(
+        await self.coordinator.send_command(
             CMD_FUNCTION, action="Stop", timeSec=0, toy=self.toy_id, apiVer=1
         )

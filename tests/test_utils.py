@@ -13,6 +13,7 @@ from custom_components.tether.utils import (
     parse_stroke_range,
     parse_toy_functions,
     stroke_control_type,
+    supports_position_control,
 )
 
 
@@ -156,8 +157,19 @@ class ActuatorStateTests(unittest.TestCase):
     def test_stop_and_other_commands_clear_state(self) -> None:
         state = {"vibration": 5}
         self.assertEqual(next_actuator_state(state, "Function", {"action": "Stop"}), {})
-        for command in ("Preset", "Pattern", "Position"):
+        for command in ("Preset", "Pattern"):
             self.assertEqual(next_actuator_state(state, command, {"stopPrevious": 0}), {})
+
+    def test_position_preserves_other_actuator_state(self) -> None:
+        state = {"vibration": 5, "thrusting": 8}
+        self.assertEqual(
+            next_actuator_state(
+                state,
+                "Position",
+                {"value": "50", "toy": "toy-id"},
+            ),
+            state,
+        )
 
     def test_other_functions_are_tracked_alongside(self) -> None:
         self.assertEqual(
@@ -215,3 +227,29 @@ class StrokeRangeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToyCapabilityTests(unittest.TestCase):
+    def test_short_motor_names_map_to_single_motor_functions(self) -> None:
+        self.assertEqual(
+            parse_toy_functions({"shortFunctionNames": ["v1", "v2"]}),
+            ["Vibrate1", "Vibrate2"],
+        )
+
+    def test_position_is_offered_to_solace_pro_and_position_toys_only(self) -> None:
+        for toy_info in (
+            {"name": "solace pro", "fullFunctionNames": ["Thrusting", "Stroke"]},
+            {"name": "Solace Pro"},
+            {"toyType": "solace_pro"},
+            {"name": "stroker", "fullFunctionNames": ["Position"]},
+        ):
+            with self.subTest(toy=toy_info):
+                self.assertTrue(supports_position_control(toy_info))
+        for toy_info in (
+            {"name": "solace", "fullFunctionNames": ["Thrusting", "Stroke"]},
+            {"toyType": "solace"},
+            {"name": "lush", "fullFunctionNames": ["Vibrate"]},
+            {},
+        ):
+            with self.subTest(toy=toy_info):
+                self.assertFalse(supports_position_control(toy_info))

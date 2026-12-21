@@ -1,0 +1,86 @@
+{
+  "entity": {
+    "button": {
+      "stop": {
+        "default": "mdi:stop-circle-outline"
+      }
+    },
+    "light": {
+      "vibration": {
+        "default": "mdi:vibrate"
+      },
+      "pump": {
+        "default": "mdi:pump"
+      },
+      "stroke": {
+        "default": "mdi:arrow-up-down"
+      }
+    },
+    "number": {
+      "vibrate": {
+        "default": "mdi:vibrate"
+      },
+      "vibrate1": {
+        "default": "mdi:vibrate"
+      },
+      "vibrate2": {
+        "default": "mdi:vibrate"
+      },
+      "vibrate3": {
+        "default": "mdi:vibrate"
+      },
+      "rotate": {
+        "default": "mdi:rotate-right"
+      },
+      "pump": {
+        "default": "mdi:pump"
+      },
+      "thrusting": {
+        "default": "mdi:arrow-up-down"
+      },
+      "fingering": {
+        "default": "mdi:gesture-tap"
+      },
+      "suction": {
+        "default": "mdi:arrow-collapse-vertical"
+      },
+      "depth": {
+        "default": "mdi:arrow-expand-vertical"
+      },
+      "oscillate": {
+        "default": "mdi:sine-wave"
+      },
+      "stroke_start": {
+        "default": "mdi:ray-start"
+      },
+      "stroke": {
+        "default": "mdi:ray-end"
+      },
+      "position": {
+        "default": "mdi:crosshairs-gps"
+      }
+    },
+    "select": {
+      "preset": {
+        "default": "mdi:playlist-play"
+      }
+    }
+  },
+  "services": {
+    "play_pattern": {
+      "service": "mdi:chart-line"
+    },
+    "play_preset": {
+      "service": "mdi:playlist-play"
+    },
+    "send_function": {
+      "service": "mdi:send"
+    },
+    "stop_all": {
+      "service": "mdi:stop-circle-outline"
+    },
+    "ramp": {
+      "service": "mdi:trending-up"
+    }
+  }
+}

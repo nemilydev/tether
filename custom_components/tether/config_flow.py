@@ -269,15 +269,28 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
                 if self._unique_id_taken(unique_id):
                     errors["base"] = "already_configured"
                 else:
+                    # Local entries never use a Lovense Remote address learned
+                    # from callbacks; drop it so a later switch back to the
+                    # Standard API cannot reach a stale or foreign app.
+                    await connection_store(self.hass, entry.entry_id).async_remove()
+                    options = dict(entry.options)
+                    if CONF_VERIFY_SSL in options:
+                        # The saved option overrides entry data, so keep it in
+                        # step with the choice made here.
+                        options[CONF_VERIFY_SSL] = data[CONF_VERIFY_SSL]
                     return self.async_update_reload_and_abort(
                         entry,
                         unique_id=unique_id,
                         title=f"Tether ({data[CONF_LOCAL_HOST]})",
                         data=data,
+                        options=options,
                     )
+        defaults = dict(entry.data)
+        if CONF_VERIFY_SSL in entry.options:
+            defaults[CONF_VERIFY_SSL] = entry.options[CONF_VERIFY_SSL]
         return self.async_show_form(
             step_id="reconfigure_local",
-            data_schema=_local_schema(user_input or dict(entry.data)),
+            data_schema=_local_schema(user_input or defaults),
             errors=errors,
         )
 
@@ -308,10 +321,13 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
             skip = bool(user_input.get(CONF_SKIP_PAIRING_CHECK))
             connection_info = await self._async_wait_for_pairing(wait=not skip)
             if connection_info is not None or skip:
+                store = connection_store(self.hass, entry.entry_id)
                 if connection_info:
-                    await connection_store(self.hass, entry.entry_id).async_save(
-                        connection_info
-                    )
+                    await store.async_save(connection_info)
+                else:
+                    # The stored address belongs to the previous pairing, which
+                    # may be another app or account; wait for a new callback.
+                    await store.async_remove()
                 return self.async_update_reload_and_abort(
                     entry,
                     unique_id=self._entry_data[CONF_USER_ID],
@@ -488,31 +504,38 @@ class TetherOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            # Lovense takes 0 (run until stopped) or more than 1 second.
+            if user_input[CONF_DEFAULT_TIME_SEC] == 1:
+                errors[CONF_DEFAULT_TIME_SEC] = "invalid_duration"
+            else:
+                return self.async_create_entry(data=user_input)
         entry = self.config_entry
         default_verify = entry.data.get(
             CONF_VERIFY_SSL, entry.data.get(CONF_CONNECTION_TYPE) != CONNECTION_LOCAL
         )
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_POLL_INTERVAL,
+                    default=entry.options.get(CONF_POLL_INTERVAL, SCAN_INTERVAL),
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
+                vol.Required(
+                    CONF_DEFAULT_TIME_SEC,
+                    default=entry.options.get(CONF_DEFAULT_TIME_SEC, 0),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
+                vol.Required(
+                    CONF_VERIFY_SSL,
+                    default=entry.options.get(CONF_VERIFY_SSL, default_verify),
+                ): bool,
+                vol.Required(
+                    CONF_STROKE_CONTROL_TYPE, default=stroke_control_type(entry)
+                ): _STROKE_SELECTOR,
+            }
+        )
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_POLL_INTERVAL,
-                        default=entry.options.get(CONF_POLL_INTERVAL, SCAN_INTERVAL),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
-                    vol.Required(
-                        CONF_DEFAULT_TIME_SEC,
-                        default=entry.options.get(CONF_DEFAULT_TIME_SEC, 0),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
-                    vol.Required(
-                        CONF_VERIFY_SSL,
-                        default=entry.options.get(CONF_VERIFY_SSL, default_verify),
-                    ): bool,
-                    vol.Required(
-                        CONF_STROKE_CONTROL_TYPE, default=stroke_control_type(entry)
-                    ): _STROKE_SELECTOR,
-                }
-            ),
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            errors=errors,
         )

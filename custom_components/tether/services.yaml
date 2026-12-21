@@ -8,11 +8,28 @@ play_pattern:
       example: "4;8;12;16;20;12;4"
       selector:
         text:
+    functions:
+      default:
+        - v
+      selector:
+        select:
+          multiple: true
+          translation_key: pattern_function
+          options:
+            - v
+            - r
+            - p
+            - t
+            - f
+            - s
+            - d
+            - o
     interval:
       default: 1000
       selector:
         number:
-          min: 100
+          # Lovense needs more than 100 ms; YAML accepts 101 to 199 as well.
+          min: 200
           max: 5000
           step: 100
           unit_of_measurement: ms
@@ -142,3 +159,7 @@ ramp:
           max: 300
           step: 1
           unit_of_measurement: s
+    wait:
+      default: true
+      selector:
+        boolean:

@@ -97,7 +97,7 @@ class TetherEntity(CoordinatorEntity[LovenseCoordinator]):
         toy_id: str,
         toy_info: dict[str, Any],
         key: str,
-        translation_key: str | None | UndefinedType = UNDEFINED,
+        translation_key: str | UndefinedType | None = UNDEFINED,
     ) -> None:
         super().__init__(coordinator)
         entry_id = coordinator.config_entry.entry_id
@@ -114,9 +114,8 @@ class TetherEntity(CoordinatorEntity[LovenseCoordinator]):
             model=str(toy_info.get("name") or "Unknown"),
             sw_version=get_device_version(toy_info),
         )
-        if _HAS_VIA_DEVICE_ID:
-            hub = async_create_hub_device(coordinator.hass, coordinator.config_entry)
-            device_info["via_device_id"] = hub.id  # type: ignore[typeddict-unknown-key]
+        if _HAS_VIA_DEVICE_ID and coordinator.hub_device_id:
+            device_info["via_device_id"] = coordinator.hub_device_id  # type: ignore[typeddict-unknown-key]
         else:
             device_info["via_device"] = (DOMAIN, entry_id)
         self._attr_device_info = device_info

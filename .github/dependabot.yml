@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # requirements_test_min.txt pins the harness for the oldest supported
+      # Home Assistant on purpose, and requirements_test.txt already takes
+      # the newest release through ">=", so bumps would only break the pin.
+      - dependency-name: pytest-homeassistant-custom-component
     groups:
       python-dependencies:
         patterns:

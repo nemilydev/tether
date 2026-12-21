@@ -39,11 +39,24 @@ SERVICE_STOP_ALL = "stop_all"
 SERVICE_RAMP = "ramp"
 
 MAX_PATTERN_STEPS = 50
+# Lovense requires a Pattern step interval of more than 100 ms.
+MIN_PATTERN_INTERVAL = 101
+# Function letters a Pattern rule accepts, in Lovense's documented order.
+PATTERN_FUNCTIONS = ("v", "r", "p", "t", "f", "s", "d", "o")
 # Home Assistant 2025.2 also takes ``hass``; later releases take only the call.
 _EXTRACT_TAKES_HASS = "hass" in inspect.signature(async_extract_entity_ids).parameters
 _ACTION_RE = re.compile(r"^([A-Za-z]+[0-9]?):([0-9]+(?:-[0-9]+)?)$")
 _LEVEL_LIMITS = {**FUNCTION_LIMITS, "All": VIBRATE_MAX}
-_SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600))
+
+
+def validate_duration(value: int) -> int:
+    """Reject 1 s: Lovense takes 0 (run until stopped) or more than 1 second."""
+    if value == 1:
+        raise vol.Invalid("Duration must be 0 or 2 to 3600 seconds")
+    return value
+
+
+_SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600), validate_duration)
 _RAMP_SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=300))
 
 
@@ -90,8 +103,11 @@ SCHEMAS: dict[str, vol.Schema] = {
     SERVICE_PLAY_PATTERN: cv.make_entity_service_schema(
         {
             vol.Required("pattern"): vol.All(cv.string, validate_pattern),
+            vol.Optional("functions", default=["v"]): vol.All(
+                cv.ensure_list, [vol.In(PATTERN_FUNCTIONS)], vol.Length(min=1)
+            ),
             vol.Optional("interval", default=1000): vol.All(
-                vol.Coerce(int), vol.Range(min=100, max=5000)
+                vol.Coerce(int), vol.Range(min=MIN_PATTERN_INTERVAL, max=5000)
             ),
             vol.Optional("time_sec"): _SECONDS,
             vol.Optional("loop_running_sec", default=0): _SECONDS,
@@ -122,6 +138,7 @@ SCHEMAS: dict[str, vol.Schema] = {
             vol.Optional("climb", default=30): _RAMP_SECONDS,
             vol.Optional("hold", default=30): _RAMP_SECONDS,
             vol.Optional("decay", default=30): _RAMP_SECONDS,
+            vol.Optional("wait", default=True): cv.boolean,
         }
     ),
 }
@@ -206,7 +223,7 @@ async def _async_stop_vibration(coordinator: LovenseCoordinator, toy_id: str) ->
     except asyncio.CancelledError:
         # The shielded task keeps running; let the cancellation continue.
         raise
-    except Exception as err:  # noqa: BLE001 - the original error matters more
+    except Exception as err:  # the original error matters more
         _LOGGER.warning("Could not stop vibration after an interrupted ramp: %s", err)
 
 
@@ -246,17 +263,28 @@ async def _ramp_toy(
             await _async_stop_vibration(coordinator, toy_id)
 
 
+async def _async_log_ramp_errors(ramp: Awaitable[None]) -> None:
+    """Await a ramp that no caller waits for, logging how it failed."""
+    try:
+        await ramp
+    except HomeAssistantError as err:
+        _LOGGER.warning("Background Lovense ramp ended early: %s", err)
+
+
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
     """Register the Tether services; called once from ``async_setup``."""
 
     async def play_pattern(call: ServiceCall) -> None:
         interval = call.data["interval"]
+        functions = ",".join(
+            function for function in PATTERN_FUNCTIONS if function in call.data["functions"]
+        )
 
         async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
-            await coordinator.send_command_local(
+            await coordinator.send_command(
                 CMD_PATTERN,
-                rule=f"V:1;F:v;S:{interval}#",
+                rule=f"V:1;F:{functions};S:{interval}#",
                 strength=call.data["pattern"],
                 timeSec=_time_sec(call, coordinator),
                 loopRunningSec=call.data["loop_running_sec"],
@@ -269,7 +297,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def play_preset(call: ServiceCall) -> None:
         async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
-            await coordinator.send_command_local(
+            await coordinator.send_command(
                 CMD_PRESET,
                 name=call.data["name"],
                 timeSec=_time_sec(call, coordinator),
@@ -281,7 +309,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def send_function(call: ServiceCall) -> None:
         async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
-            await coordinator.send_command_local(
+            await coordinator.send_command(
                 CMD_FUNCTION,
                 action=call.data["action"],
                 timeSec=_time_sec(call, coordinator),
@@ -296,15 +324,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def stop_all(call: ServiceCall) -> None:
         async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
-            await coordinator.send_command_local(
+            await coordinator.send_command(
                 CMD_FUNCTION, action="Stop", timeSec=0, toy=toy_id, apiVer=1
             )
 
         await _async_for_each_target(await _resolve_targets(hass, call), send)
 
     async def ramp(call: ServiceCall) -> None:
-        async def send(coordinator: LovenseCoordinator, toy_id: str) -> None:
-            await coordinator.async_run_ramp(
+        targets = await _resolve_targets(hass, call)
+
+        def run(coordinator: LovenseCoordinator, toy_id: str) -> Awaitable[None]:
+            return coordinator.async_run_ramp(
                 toy_id,
                 _ramp_toy(
                     coordinator,
@@ -316,7 +346,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 ),
             )
 
-        await _async_for_each_target(await _resolve_targets(hass, call), send)
+        if call.data["wait"]:
+            await _async_for_each_target(targets, run)
+            return
+        # Run in the background, tied to each entry so unloading it ends the
+        # ramp (which then stops vibration); failures can only be logged.
+        for coordinator, toy_id in targets:
+            coordinator.config_entry.async_create_background_task(
+                hass,
+                _async_log_ramp_errors(run(coordinator, toy_id)),
+                f"{DOMAIN} background ramp {toy_id}",
+            )
 
     handlers: dict[str, Any] = {
         SERVICE_PLAY_PATTERN: play_pattern,

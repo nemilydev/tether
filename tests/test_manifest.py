@@ -75,6 +75,10 @@ class HacsTests(unittest.TestCase):
         package = next(step for step in steps if step.get("name") == "Package integration")
         self.assertEqual(package["working-directory"], "custom_components/tether")
         self.assertIn('zip -r "${RUNNER_TEMP}/tether.zip" .', package["run"])
+        check = next(step for step in steps if step.get("name") == "Check tag matches manifest version")
+        self.assertLess(steps.index(check), steps.index(package))
+        self.assertIn("jq -r .version custom_components/tether/manifest.json", check["run"])
+        self.assertIn('"${RELEASE_TAG#v}" != "$version"', check["run"])
         upload = next(step for step in steps if step.get("name") == "Upload release asset")
         self.assertIn('gh release upload "$RELEASE_TAG" "${RUNNER_TEMP}/tether.zip"', upload["run"])
 
@@ -97,8 +101,44 @@ class TranslationTests(unittest.TestCase):
                 f"{service} contains a field key invalid for Hassfest translations",
             )
 
+    def test_service_targets_filter_entities_only(self) -> None:
+        # Hassfest rejects device filters on targets; the entity filter already
+        # limits the device picker to devices with Tether entities.
+        services = yaml.safe_load((INTEGRATION / "services.yaml").read_text(encoding="utf-8"))
+        for service, definition in services.items():
+            self.assertEqual(
+                definition["target"], {"entity": {"integration": "tether"}}, service
+            )
+
     def test_registered_services_are_documented(self) -> None:
         source = (INTEGRATION / "services.py").read_text(encoding="utf-8")
         registered = set(re.findall(r'^SERVICE_[A-Z_]+ = "([a-z_]+)"$', source, re.M))
         services = yaml.safe_load((INTEGRATION / "services.yaml").read_text(encoding="utf-8"))
         self.assertEqual(registered, set(services))
+
+
+class IconTests(unittest.TestCase):
+    def test_icons_cover_services_and_name_real_translation_keys(self) -> None:
+        icons = _load(INTEGRATION / "icons.json")
+        strings = _load(INTEGRATION / "strings.json")
+        services = yaml.safe_load((INTEGRATION / "services.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(set(icons["services"]), set(services))
+        for service, icon in icons["services"].items():
+            self.assertRegex(icon["service"], r"^mdi:[a-z0-9-]+$", service)
+        for platform, entities in icons["entity"].items():
+            for key, icon in entities.items():
+                with self.subTest(platform=platform, key=key):
+                    self.assertIn(key, strings["entity"][platform])
+                    self.assertRegex(icon["default"], r"^mdi:[a-z0-9-]+$")
+
+
+class DependabotTests(unittest.TestCase):
+    def test_minimum_home_assistant_pin_is_not_bumped(self) -> None:
+        config = yaml.safe_load(
+            (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        )
+        pip = next(update for update in config["updates"] if update["package-ecosystem"] == "pip")
+        ignored = {rule["dependency-name"] for rule in pip.get("ignore", [])}
+        self.assertIn("pytest-homeassistant-custom-component", ignored)
+        pinned = (ROOT / "requirements_test_min.txt").read_text(encoding="utf-8")
+        self.assertRegex(pinned, r"(?m)^pytest-homeassistant-custom-component==")

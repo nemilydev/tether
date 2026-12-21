@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
@@ -150,7 +151,7 @@ async def test_stop_all_reaches_every_toy_when_one_fails(
     await _setup(hass, local_entry)
     coordinator = local_entry.runtime_data
     stopped: list[str] = []
-    original = coordinator.send_command_local
+    original = coordinator.send_command
 
     async def send(command: str, **kwargs: Any) -> dict[str, Any]:
         if kwargs["toy"] == TOY_ID:
@@ -159,7 +160,7 @@ async def test_stop_all_reaches_every_toy_when_one_fails(
         return await original(command, **kwargs)
 
     with (
-        patch.object(coordinator, "send_command_local", side_effect=send),
+        patch.object(coordinator, "send_command", side_effect=send),
         pytest.raises(HomeAssistantError, match="Toy not connected"),
     ):
         await hass.services.async_call(
@@ -186,7 +187,7 @@ async def test_failures_of_several_toys_are_reported_together(
         raise HomeAssistantError(f"{kwargs['toy']} failed")
 
     with (
-        patch.object(local_entry.runtime_data, "send_command_local", side_effect=send),
+        patch.object(local_entry.runtime_data, "send_command", side_effect=send),
         pytest.raises(HomeAssistantError, match="2 of 2 toys failed"),
     ):
         await hass.services.async_call(
@@ -392,7 +393,7 @@ async def test_commands_to_one_toy_are_serialized(
     with patch.object(coordinator, "_async_dispatch_command", side_effect=dispatch):
         await asyncio.gather(
             coordinator.send_unified_command(TOY_ID, vibration=5),
-            coordinator.send_command_local("Function", action="Vibrate:1", toy=TOY_ID),
+            coordinator.send_command("Function", action="Vibrate:1", toy=TOY_ID),
             coordinator.send_unified_command(TOY_ID, vibration=7),
         )
     assert not overlap
@@ -465,3 +466,167 @@ async def test_rejected_callbacks_log_one_warning_per_interval(
         assert response.status == 401
     warnings = [r for r in caplog.records if r.name == "custom_components.tether.views"]
     assert len(warnings) == 1
+
+
+async def test_background_ramp_returns_at_once_and_stops_with_the_entry(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    # The call returns while the ramp holds its peak for five minutes.
+    await asyncio.wait_for(
+        hass.services.async_call(
+            DOMAIN,
+            "ramp",
+            {"entity_id": light, "climb": 0, "hold": 300, "decay": 0, "wait": False},
+            blocking=True,
+        ),
+        timeout=1,
+    )
+    await _wait_for_commands(mock_local_api, 10)
+    assert hass.states.get(light).state == "on"
+
+    assert await hass.config_entries.async_unload(local_entry.entry_id)
+    await hass.async_block_till_done()
+    assert _commands(mock_local_api)[-1]["action"] == "Vibrate:0"
+
+
+async def test_background_ramp_is_replaced_by_stop(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    await hass.services.async_call(
+        DOMAIN,
+        "ramp",
+        {"entity_id": light, "climb": 0, "hold": 300, "decay": 0, "wait": False},
+        blocking=True,
+    )
+    await _wait_for_commands(mock_local_api, 10)
+    await hass.services.async_call(DOMAIN, "stop_all", {"entity_id": light}, blocking=True)
+    await hass.async_block_till_done()
+    assert _commands(mock_local_api)[-1]["action"] == "Stop"
+    assert hass.states.get(light).state == "off"
+
+
+@pytest.mark.parametrize(
+    ("functions", "rule"),
+    [
+        (None, "V:1;F:v;S:500#"),
+        (["p", "v", "r", "v"], "V:1;F:v,r,p;S:500#"),
+    ],
+)
+async def test_pattern_drives_the_chosen_functions(
+    hass: HomeAssistant,
+    local_entry: MockConfigEntry,
+    mock_local_api: AiohttpClientMocker,
+    functions: list[str] | None,
+    rule: str,
+) -> None:
+    await _setup(hass, local_entry)
+    data: dict[str, Any] = {
+        "entity_id": _entity_id(hass, "light", local_entry, "vibration"),
+        "pattern": "4;8;12",
+        "interval": 500,
+    }
+    if functions is not None:
+        data["functions"] = functions
+    await hass.services.async_call(DOMAIN, "play_pattern", data, blocking=True)
+    assert _commands(mock_local_api)[-1]["rule"] == rule
+
+
+@pytest.mark.parametrize("functions", [[], ["x"], ["Vibrate"]])
+async def test_pattern_rejects_unknown_functions(
+    hass: HomeAssistant,
+    local_entry: MockConfigEntry,
+    mock_local_api: AiohttpClientMocker,
+    functions: list[str],
+) -> None:
+    await _setup(hass, local_entry)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "play_pattern",
+            {
+                "entity_id": _entity_id(hass, "light", local_entry, "vibration"),
+                "pattern": "4;8",
+                "functions": functions,
+            },
+            blocking=True,
+        )
+    assert _commands(mock_local_api) == []
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("send_function", {"action": "Vibrate:5", "time_sec": 1}),
+        ("send_function", {"action": "Vibrate:5", "loop_running_sec": 1}),
+        ("send_function", {"action": "Vibrate:5", "loop_pause_sec": 1}),
+        ("play_preset", {"name": "pulse", "time_sec": 1}),
+        ("play_pattern", {"pattern": "4;8", "time_sec": 1}),
+        ("play_pattern", {"pattern": "4;8", "interval": 100}),
+    ],
+)
+async def test_services_reject_timings_lovense_ignores(
+    hass: HomeAssistant,
+    local_entry: MockConfigEntry,
+    mock_local_api: AiohttpClientMocker,
+    service: str,
+    data: dict[str, Any],
+) -> None:
+    """Lovense takes 0 or more than 1 second, and pattern steps over 100 ms."""
+    await _setup(hass, local_entry)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            {"entity_id": _entity_id(hass, "light", local_entry, "vibration"), **data},
+            blocking=True,
+        )
+    assert _commands(mock_local_api) == []
+
+
+async def test_services_accept_the_shortest_valid_timings(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    entity_id = _entity_id(hass, "light", local_entry, "vibration")
+    await hass.services.async_call(
+        DOMAIN,
+        "send_function",
+        {
+            "entity_id": entity_id,
+            "action": "Vibrate:5",
+            "time_sec": 2,
+            "loop_running_sec": 2,
+            "loop_pause_sec": 2,
+        },
+        blocking=True,
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        "play_pattern",
+        {"entity_id": entity_id, "pattern": "4;8", "interval": 101, "time_sec": 2},
+        blocking=True,
+    )
+    function, pattern = _commands(mock_local_api)[-2:]
+    assert (function["timeSec"], function["loopRunningSec"], function["loopPauseSec"]) == (2, 2, 2)
+    assert (pattern["rule"], pattern["timeSec"]) == ("V:1;F:v;S:101#", 2)
+
+
+async def test_services_accept_a_toy_device_as_target(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    device = next(
+        device
+        for device in dr.async_entries_for_config_entry(
+            dr.async_get(hass), local_entry.entry_id
+        )
+        if (DOMAIN, f"{local_entry.entry_id}_{TOY_ID}") in device.identifiers
+    )
+    await hass.services.async_call(DOMAIN, "stop_all", {"device_id": device.id}, blocking=True)
+    assert _commands(mock_local_api) == [
+        {"command": "Function", "apiVer": 1, "action": "Stop", "timeSec": 0, "toy": TOY_ID}
+    ]

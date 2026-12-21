@@ -121,11 +121,14 @@
         },
         "data_description": {
           "poll_interval": "How often to ask Lovense Remote for the toy list and battery levels.",
-          "default_time_sec": "Duration used by services when no duration is given; 0 runs until stopped.",
+          "default_time_sec": "Duration used by services when no duration is given; 0 runs until stopped, otherwise at least 2 seconds.",
           "verify_ssl": "Verify TLS certificates for HTTPS requests to Lovense Remote.",
           "stroke_control_type": "How stroking toys are exposed: as a dimmable light (voice friendly), as a precise number, or both."
         }
       }
+    },
+    "error": {
+      "invalid_duration": "Lovense accepts 0 (run until stopped) or 2 to 3600 seconds."
     }
   },
   "selector": {
@@ -148,6 +151,18 @@
         "wave": "Wave",
         "fireworks": "Fireworks",
         "earthquake": "Earthquake"
+      }
+    },
+    "pattern_function": {
+      "options": {
+        "v": "Vibrate",
+        "r": "Rotate",
+        "p": "Pump",
+        "t": "Thrusting",
+        "f": "Fingering",
+        "s": "Suction",
+        "d": "Depth",
+        "o": "Oscillate"
       }
     }
   },
@@ -242,27 +257,31 @@
   "services": {
     "play_pattern": {
       "name": "Play pattern",
-      "description": "Plays a custom sequence of vibration strengths on the targeted toys.",
+      "description": "Plays a custom sequence of strengths on the chosen functions of the targeted toys.",
       "fields": {
         "pattern": {
           "name": "Strength steps",
           "description": "Semicolon-separated strengths from 0 to 20, at most 50 steps."
         },
+        "functions": {
+          "name": "Functions",
+          "description": "Which functions the pattern drives; vibration only by default."
+        },
         "interval": {
           "name": "Step interval",
-          "description": "How long each step lasts, in milliseconds."
+          "description": "How long each step lasts, in milliseconds (more than 100)."
         },
         "time_sec": {
           "name": "Duration",
-          "description": "Total run time in seconds; 0 runs until stopped. Defaults to the configured default duration."
+          "description": "Total run time in seconds; 0 runs until stopped, otherwise at least 2. Defaults to the configured default duration."
         },
         "loop_running_sec": {
           "name": "Loop running time",
-          "description": "Seconds to run before each pause; 0 disables looping."
+          "description": "Seconds to run before each pause, at least 2; 0 disables looping. Lovense documents looping for functions, not patterns, so it may have no effect here."
         },
         "loop_pause_sec": {
           "name": "Loop pause time",
-          "description": "Seconds to pause between loop runs."
+          "description": "Seconds to pause between loop runs, at least 2; 0 means no pause. Lovense documents looping for functions, not patterns, so it may have no effect here."
         }
       }
     },
@@ -276,7 +295,7 @@
         },
         "time_sec": {
           "name": "Duration",
-          "description": "Total run time in seconds; 0 runs until stopped. Defaults to the configured default duration."
+          "description": "Total run time in seconds; 0 runs until stopped, otherwise at least 2. Defaults to the configured default duration."
         }
       }
     },
@@ -290,15 +309,15 @@
         },
         "time_sec": {
           "name": "Duration",
-          "description": "Total run time in seconds; 0 runs until stopped. Defaults to the configured default duration."
+          "description": "Total run time in seconds; 0 runs until stopped, otherwise at least 2. Defaults to the configured default duration."
         },
         "loop_running_sec": {
           "name": "Loop running time",
-          "description": "Seconds to run before each pause; 0 disables looping."
+          "description": "Seconds to run before each pause, at least 2; 0 disables looping."
         },
         "loop_pause_sec": {
           "name": "Loop pause time",
-          "description": "Seconds to pause between loop runs."
+          "description": "Seconds to pause between loop runs, at least 2; 0 means no pause."
         },
         "stop_previous": {
           "name": "Stop previous commands",
@@ -329,6 +348,10 @@
         "decay": {
           "name": "Decay",
           "description": "Seconds taken to return to off."
+        },
+        "wait": {
+          "name": "Wait until finished",
+          "description": "Keep the action running until the ramp ends. Turn off to start the ramp in the background and continue right away."
         }
       }
     }
