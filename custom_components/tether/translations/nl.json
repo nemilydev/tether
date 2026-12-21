@@ -225,6 +225,9 @@
     "button": {
       "stop": {
         "name": "Stop"
+      },
+      "pairing_qr": {
+        "name": "Koppel-QR-code tonen"
       }
     },
     "light": {

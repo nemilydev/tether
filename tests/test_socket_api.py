@@ -13,9 +13,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.tether.const import (
@@ -31,6 +33,7 @@ from custom_components.tether.const import (
 )
 from custom_components.tether.socket_api import (
     EVENT_APP_ONLINE,
+    EVENT_APP_STATUS,
     EVENT_DEVICE_INFO,
     EVENT_SEND_COMMAND,
     LovenseSocketAuthError,
@@ -337,6 +340,115 @@ async def test_socket_entry_skips_unreachable_lan_address(
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_pairing_button_shows_a_new_qr_code_until_the_app_links(
+    hass: HomeAssistant, fake_lovense: FakeLovense
+) -> None:
+    """Ending the link in Lovense Remote needs a new scan; the hub offers the QR code."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=f"Tether ({USER_ID})", unique_id=USER_ID, data=SOCKET_DATA
+    )
+    entry.add_to_hass(hass)
+
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        return fake_lovense.endpoint
+
+    with patch("custom_components.tether.coordinator.async_get_socket_endpoint", endpoint):
+        setup = hass.async_create_task(hass.config_entries.async_setup(entry.entry_id))
+        await asyncio.wait_for(fake_lovense.joined.wait(), 5)
+        await fake_lovense.push(EVENT_DEVICE_INFO, device_info())
+        assert await setup
+        await hass.async_block_till_done()
+
+        button = er.async_get(hass).async_get_entity_id(
+            "button", DOMAIN, f"{entry.entry_id}_pairing_qr"
+        )
+        assert button
+        await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
+        notifications = persistent_notification._async_get_or_create_notifications(hass)
+        notification = notifications[f"{DOMAIN}_{entry.entry_id}_pairing"]
+        assert "https://example.com/qr.png" in notification["message"]
+
+        await fake_lovense.push(EVENT_APP_STATUS, {"status": 1})
+        for _ in range(200):
+            await hass.async_block_till_done()
+            if f"{DOMAIN}_{entry.entry_id}_pairing" not in notifications:
+                break
+            await asyncio.sleep(0.01)
+        assert f"{DOMAIN}_{entry.entry_id}_pairing" not in notifications
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_ended_link_makes_toys_unavailable_and_offers_a_qr_code(
+    hass: HomeAssistant, fake_lovense: FakeLovense
+) -> None:
+    """Lovense sends app status 0 when the app ends the link, and 1 once it scans again."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=f"Tether ({USER_ID})", unique_id=USER_ID, data=SOCKET_DATA
+    )
+    entry.add_to_hass(hass)
+    notification_id = f"{DOMAIN}_{entry.entry_id}_pairing"
+    notifications = persistent_notification._async_get_or_create_notifications(hass)
+
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        return fake_lovense.endpoint
+
+    async def wait_until(check: Any) -> None:
+        for _ in range(200):
+            await hass.async_block_till_done()
+            if check():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("condition not met")
+
+    with patch("custom_components.tether.coordinator.async_get_socket_endpoint", endpoint):
+        setup = hass.async_create_task(hass.config_entries.async_setup(entry.entry_id))
+        await asyncio.wait_for(fake_lovense.joined.wait(), 5)
+        await fake_lovense.push(EVENT_DEVICE_INFO, device_info())
+        assert await setup
+        await hass.async_block_till_done()
+        registry = er.async_get(hass)
+        connectivity = registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{entry.entry_id}_nora1_connectivity"
+        )
+        light = registry.async_get_entity_id("light", DOMAIN, f"{entry.entry_id}_nora1_vibration")
+
+        await fake_lovense.push(EVENT_APP_STATUS, {"status": 0})
+        await wait_until(lambda: notification_id in notifications)
+        assert "ended its link" in notifications[notification_id]["message"]
+        assert hass.states.get(connectivity).state == "off"
+        assert hass.states.get(light).state == "unavailable"
+
+        # Toy updates while unlinked keep the toys unavailable, and polling does too.
+        await fake_lovense.push(EVENT_DEVICE_INFO, device_info())
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(connectivity).state == "off"
+        with pytest.raises(HomeAssistantError, match="not linked"):
+            await entry.runtime_data.send_command("Function", action="Vibrate:5", toy="nora1")
+
+        await fake_lovense.push(EVENT_APP_STATUS, {"status": 1})
+        await wait_until(lambda: notification_id not in notifications)
+        await wait_until(lambda: hass.states.get(connectivity).state == "on")
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_pairing_button_is_only_offered_for_socket_entries(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: Any
+) -> None:
+    assert await hass.config_entries.async_setup(local_entry.entry_id)
+    await hass.async_block_till_done()
+    assert (
+        er.async_get(hass).async_get_entity_id(
+            "button", DOMAIN, f"{local_entry.entry_id}_pairing_qr"
+        )
+        is None
+    )
 
 
 # Config flow

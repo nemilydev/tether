@@ -12,6 +12,7 @@ from typing import Any
 
 import aiohttp
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -63,7 +64,9 @@ from .utils import (
     connection_info_from_callback,
     merge_callback_toys,
     next_actuator_state,
+    extract_qr_image_url,
     normalize_toys,
+    qr_markdown,
     socket_toys,
     valid_connection_fields,
 )
@@ -96,6 +99,11 @@ def _is_connection_unavailable(error: Exception) -> bool:
     return isinstance(error, (aiohttp.ClientConnectionError, TimeoutError)) and not isinstance(
         error, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)
     )
+
+
+def _disconnected(toys: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Return the toys marked as not connected."""
+    return {toy_id: {**toy, "status": 0, "connected": False} for toy_id, toy in toys.items()}
 
 
 def connection_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
@@ -185,6 +193,11 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # info it delivers, and when to try the LAN address again after it failed.
         self.socket_client: LovenseSocketClient | None = None
         self._socket_device_info = asyncio.Event()
+        # Whether Lovense Remote is linked to this entry. Lovense keeps pushing
+        # toys after the app ends the link but drops commands until it scans a
+        # new QR code; it reports the change with an app status of 0 or 1.
+        self.app_linked = True
+        self._last_toy_list: list[Any] | None = None
         self._local_retry_at = 0.0
         if self.connection_type == CONNECTION_LOCAL:
             self.device_info = {
@@ -256,6 +269,9 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         Socket API entries fall back to the toy list Lovense last pushed.
         """
+        if self.connection_type == CONNECTION_SOCKET and not self.app_linked:
+            # Lovense Remote refuses requests until it is linked again.
+            return _disconnected(self.toy_data)
         try:
             return await self._get_toys_local()
         except (aiohttp.ClientError, TimeoutError, UpdateFailed) as local_error:
@@ -517,6 +533,11 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, payload: dict[str, Any], toy_id: str | None
     ) -> dict[str, Any]:
         """Deliver one command payload through the first transport that answers."""
+        if self.connection_type == CONNECTION_SOCKET and not self.app_linked:
+            raise UpdateFailed(
+                "Lovense Remote is not linked to Home Assistant; press Show pairing QR code "
+                "and scan the code with Lovense Remote"
+            )
         cloud_available = self.cloud_available
         remote_available = self.remote_available
         if not self.device_info and not remote_available:
@@ -605,11 +626,83 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 payload = payload["data"]
         if event == EVENT_DEVICE_INFO and isinstance(payload, dict):
             self.update_socket_device_info(payload)
-        elif event == EVENT_APP_ONLINE and isinstance(payload, dict):
-            if payload.get("online") in (False, 0, "0", "false"):
+        elif event == EVENT_APP_ONLINE:
+            _LOGGER.debug("Lovense app online state changed: %s", payload)
+            if isinstance(payload, dict) and payload.get("online") in (False, 0, "0", "false"):
                 self._mark_all_toys_disconnected()
         elif event == EVENT_APP_STATUS:
-            _LOGGER.debug("Lovense app status changed")
+            # Status 1 when Lovense Remote scans the QR code, 0 when it ends the link.
+            _LOGGER.debug("Lovense app status changed: %s", payload)
+            status = payload.get("status") if isinstance(payload, dict) else None
+            if status in (0, "0", False, "false"):
+                self._handle_app_unlinked()
+            else:
+                self._handle_app_linked()
+
+    @callback
+    def _handle_app_unlinked(self) -> None:
+        """Show the toys as unavailable and offer a QR code to link the app again."""
+        _LOGGER.info("Lovense Remote ended its link to %s", self.config_entry.title)
+        self.app_linked = False
+        self._mark_all_toys_disconnected()
+        self.config_entry.async_create_background_task(
+            self.hass, self._async_offer_pairing_qr(), f"{DOMAIN} pairing QR"
+        )
+
+    @callback
+    def _handle_app_linked(self) -> None:
+        was_linked, self.app_linked = self.app_linked, True
+        if not was_linked and self._last_toy_list is not None:
+            # Show the toys Lovense last reported as connected again right away.
+            self._publish_toys(
+                merge_callback_toys(self.toy_data, socket_toys(self._last_toy_list))
+            )
+        persistent_notification.async_dismiss(self.hass, self.pairing_notification_id)
+        self.config_entry.async_create_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN} app status refresh"
+        )
+
+    async def _async_offer_pairing_qr(self) -> None:
+        try:
+            await self.async_show_pairing_qr(unlinked=True)
+        except HomeAssistantError as err:
+            _LOGGER.warning(
+                "Lovense Remote ended its link; could not show a new pairing QR code: %s", err
+            )
+
+    @property
+    def pairing_notification_id(self) -> str:
+        return f"{DOMAIN}_{self.config_entry.entry_id}_pairing"
+
+    async def async_show_pairing_qr(self, *, unlinked: bool = False) -> None:
+        """Show a fresh pairing QR code as a notification, to link Lovense Remote again.
+
+        Lovense keeps reporting toys after the app ends its link to Tether, but
+        drops the commands sent through its servers until the app scans again.
+        """
+        if self.socket_client is None or not self.socket_connected:
+            raise HomeAssistantError("The Lovense Socket API is not connected")
+        try:
+            qr = await self.socket_client.async_request_qr()
+        except (TimeoutError, LovenseSocketError) as err:
+            raise HomeAssistantError(f"Could not get a pairing QR code: {err}") from err
+        image_url = extract_qr_image_url(qr)
+        if not image_url:
+            raise HomeAssistantError("Lovense returned no displayable QR code")
+        intro = (
+            f"Lovense Remote ended its link to {self.config_entry.title}, so its toys "
+            "can't be controlled. "
+            if unlinked
+            else ""
+        )
+        persistent_notification.async_create(
+            self.hass,
+            f"{intro}Scan this QR code with the Lovense Remote mobile app to link it to "
+            f"{self.config_entry.title} again. The code expires after 4 hours.\n\n"
+            + qr_markdown(image_url),
+            title="Pair Lovense Remote",
+            notification_id=self.pairing_notification_id,
+        )
 
     @callback
     def update_socket_device_info(self, info: dict[str, Any]) -> None:
@@ -622,8 +715,9 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.device_info = connection
             self._local_retry_at = 0.0
             self._store.async_delay_save(lambda: connection, 1)
-        online = info.get("online") not in (False, 0, "0", "false")
+        online = self.app_linked and info.get("online") not in (False, 0, "0", "false")
         if "toyList" in info:
+            self._last_toy_list = info["toyList"]
             self._publish_toys(
                 merge_callback_toys(self.toy_data, socket_toys(info["toyList"], online=online))
             )
@@ -633,12 +727,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def _mark_all_toys_disconnected(self) -> None:
-        self._publish_toys(
-            {
-                toy_id: {**toy, "status": 0, "connected": False}
-                for toy_id, toy in self.toy_data.items()
-            }
-        )
+        self._publish_toys(_disconnected(self.toy_data))
 
     @callback
     def update_device_info(self, device_info: dict[str, Any]) -> None:

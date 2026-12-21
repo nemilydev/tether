@@ -61,6 +61,8 @@ Use this when Home Assistant cannot reach Lovense Remote directly and you don't 
 2. In Tether, choose **Lovense Socket API** and enter the developer token, the website name, a user ID of your choice (for example `home-assistant`) and a display name.
 3. Tether shows the pairing QR code. Scan it with the Lovense Remote mobile app, then select **Submit**. QR codes expire after 4 hours. If Lovense Remote is closed right now, tick **Continue without waiting for Lovense Remote**; the toys appear once it connects.
 
+If you end the link to Home Assistant in Lovense Remote, Lovense stops delivering commands until the app scans a QR code again. Tether notices this: the toys become unavailable and a notification shows a new pairing QR code. Scan it with Lovense Remote and the toys come back; the notification closes on its own. You can also show a new code at any time with **Show pairing QR code** on the Lovense Remote device.
+
 Commands go straight to Lovense Remote when Home Assistant is on the same network as the app, and through Lovense's servers otherwise. Lovense does not report whether a command sent through its servers reached the toy. After a failed attempt to reach the app on the local network, Tether sends commands through Lovense for the next 5 minutes, so they are not held up waiting for the local network to time out.
 
 Tether builds controls from each toy's reported functions. The Socket API reports only the toy type, so when Lovense Remote isn't reachable on your network, Tether picks controls from the type (for example rotation for Nora and the pump for Max) and offers vibration for other toys.

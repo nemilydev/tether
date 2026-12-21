@@ -3,6 +3,9 @@
     "button": {
       "stop": {
         "default": "mdi:stop-circle-outline"
+      },
+      "pairing_qr": {
+        "default": "mdi:qrcode"
       }
     },
     "light": {
