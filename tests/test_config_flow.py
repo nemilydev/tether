@@ -660,6 +660,28 @@ async def test_options_flow(hass: HomeAssistant, local_entry: MockConfigEntry) -
     assert local_entry.options[CONF_POLL_INTERVAL] == 60
 
 
+async def test_options_flow_rejects_one_second_default_duration(
+    hass: HomeAssistant, local_entry: MockConfigEntry
+) -> None:
+    """Lovense takes 0 or more than 1 second, so 1 s is refused."""
+    result = await hass.config_entries.options.async_init(local_entry.entry_id)
+    user_input = {
+        CONF_POLL_INTERVAL: 60,
+        CONF_DEFAULT_TIME_SEC: 1,
+        CONF_VERIFY_SSL: True,
+        CONF_STROKE_CONTROL_TYPE: STROKE_CONTROL_BOTH,
+    }
+    result = await hass.config_entries.options.async_configure(result["flow_id"], user_input)
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_DEFAULT_TIME_SEC: "invalid_duration"}
+    with patch("custom_components.tether.async_setup_entry", return_value=True):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {**user_input, CONF_DEFAULT_TIME_SEC: 2}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert local_entry.options[CONF_DEFAULT_TIME_SEC] == 2
+
+
 async def _reconfigure_standard(
     hass: HomeAssistant, entry: MockConfigEntry, user_input: dict
 ) -> dict:

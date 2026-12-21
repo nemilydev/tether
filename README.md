@@ -104,7 +104,7 @@ Open **Settings → Devices & services → Tether → Configure** to change:
 | Option | Default | Description |
 |---|---|---|
 | Polling interval | 30 s | How often toy state is read (5–3600 s). |
-| Default command duration | 0 s | Duration for commands that do not set one; `0` runs until stopped. |
+| Default command duration | 0 s | Duration for commands that do not set one; `0` runs until stopped, otherwise at least 2 s. |
 | Verify TLS certificates | Off for local, on for Standard API | Verify HTTPS certificates when talking to Lovense Remote. |
 | Stroke controls | Lights | Expose stroking toys as lights, numbers, or both. |
 
@@ -119,9 +119,9 @@ Send one or more actuator actions.
 | Field | Required | Description |
 |---|---|---|
 | `action` | Yes | Comma-separated actions, for example `Vibrate:10,Rotate:5`. Levels are 0–20 (Pump and Depth 0–3). `Stroke:20-80` sets a stroke range and must be combined with `Thrusting`. `Stop` stops everything. |
-| `time_sec` | No | Duration in seconds (0–3600). Defaults to the option above. |
-| `loop_running_sec` | No | Seconds to run in each loop cycle. |
-| `loop_pause_sec` | No | Seconds to pause in each loop cycle. |
+| `time_sec` | No | Duration in seconds: `0` runs until stopped, otherwise 2–3600. Defaults to the option above. |
+| `loop_running_sec` | No | Seconds to run in each loop cycle (`0` or at least 2). |
+| `loop_pause_sec` | No | Seconds to pause in each loop cycle (`0` or at least 2). |
 | `stop_previous` | No | Stop actuators not mentioned in this action (default `false`). |
 
 ### `tether.play_preset`
@@ -129,7 +129,7 @@ Send one or more actuator actions.
 | Field | Required | Description |
 |---|---|---|
 | `name` | Yes | `pulse`, `wave`, `fireworks` or `earthquake`. |
-| `time_sec` | No | Duration in seconds (0–3600). |
+| `time_sec` | No | Duration in seconds: `0` runs until stopped, otherwise 2–3600. |
 
 ### `tether.play_pattern`
 
@@ -137,9 +137,9 @@ Send one or more actuator actions.
 |---|---|---|
 | `pattern` | Yes | Semicolon-separated strengths 0–20, up to 50 steps, for example `4;8;12;16;20`. |
 | `functions` | No | Functions the pattern drives: `v` vibrate, `r` rotate, `p` pump, `t` thrusting, `f` fingering, `s` suction, `d` depth, `o` oscillate (default `v`). |
-| `interval` | No | Milliseconds per step, 100–5000 (default `1000`). |
-| `time_sec` | No | Duration in seconds (0–3600). |
-| `loop_running_sec` / `loop_pause_sec` | No | Loop timing in seconds. |
+| `interval` | No | Milliseconds per step, 101–5000 (default `1000`). |
+| `time_sec` | No | Duration in seconds: `0` runs until stopped, otherwise 2–3600. |
+| `loop_running_sec` / `loop_pause_sec` | No | Loop timing in seconds (`0` or at least 2). Lovense documents looping only for functions, so it may have no effect on patterns. |
 
 ### `tether.ramp`
 

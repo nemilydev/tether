@@ -557,6 +557,64 @@ async def test_pattern_rejects_unknown_functions(
     assert _commands(mock_local_api) == []
 
 
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("send_function", {"action": "Vibrate:5", "time_sec": 1}),
+        ("send_function", {"action": "Vibrate:5", "loop_running_sec": 1}),
+        ("send_function", {"action": "Vibrate:5", "loop_pause_sec": 1}),
+        ("play_preset", {"name": "pulse", "time_sec": 1}),
+        ("play_pattern", {"pattern": "4;8", "time_sec": 1}),
+        ("play_pattern", {"pattern": "4;8", "interval": 100}),
+    ],
+)
+async def test_services_reject_timings_lovense_ignores(
+    hass: HomeAssistant,
+    local_entry: MockConfigEntry,
+    mock_local_api: AiohttpClientMocker,
+    service: str,
+    data: dict[str, Any],
+) -> None:
+    """Lovense takes 0 or more than 1 second, and pattern steps over 100 ms."""
+    await _setup(hass, local_entry)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            {"entity_id": _entity_id(hass, "light", local_entry, "vibration"), **data},
+            blocking=True,
+        )
+    assert _commands(mock_local_api) == []
+
+
+async def test_services_accept_the_shortest_valid_timings(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    entity_id = _entity_id(hass, "light", local_entry, "vibration")
+    await hass.services.async_call(
+        DOMAIN,
+        "send_function",
+        {
+            "entity_id": entity_id,
+            "action": "Vibrate:5",
+            "time_sec": 2,
+            "loop_running_sec": 2,
+            "loop_pause_sec": 2,
+        },
+        blocking=True,
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        "play_pattern",
+        {"entity_id": entity_id, "pattern": "4;8", "interval": 101, "time_sec": 2},
+        blocking=True,
+    )
+    function, pattern = _commands(mock_local_api)[-2:]
+    assert (function["timeSec"], function["loopRunningSec"], function["loopPauseSec"]) == (2, 2, 2)
+    assert (pattern["rule"], pattern["timeSec"]) == ("V:1;F:v;S:101#", 2)
+
+
 async def test_services_accept_a_toy_device_as_target(
     hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
 ) -> None:

@@ -121,11 +121,14 @@
         },
         "data_description": {
           "poll_interval": "Hoe vaak aan Lovense Remote de speelgoedlijst en batterijniveaus moeten worden gevraagd.",
-          "default_time_sec": "Duur die door services wordt gebruikt wanneer er geen duur is opgegeven; 0 draait totdat het wordt gestopt.",
+          "default_time_sec": "Duur die door services wordt gebruikt wanneer er geen duur is opgegeven; 0 draait totdat het wordt gestopt, anders minstens 2 seconden.",
           "verify_ssl": "Verifieer TLS-certificaten voor HTTPS-verzoeken naar Lovense Remote.",
           "stroke_control_type": "Hoe stroke-speelgoed wordt blootgesteld: als een dimbaar licht (spraakvriendelijk), als een exact getal, of beide."
         }
       }
+    },
+    "error": {
+      "invalid_duration": "Lovense accepteert 0 (draait totdat het wordt gestopt) of 2 tot 3600 seconden."
     }
   },
   "selector": {
@@ -266,19 +269,19 @@
         },
         "interval": {
           "name": "Stapinterval",
-          "description": "Hoe lang elke stap duurt, in milliseconden."
+          "description": "Hoe lang elke stap duurt, in milliseconden (meer dan 100)."
         },
         "time_sec": {
           "name": "Duur",
-          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt. Standaard is de geconfigureerde standaardduur."
+          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt, anders minstens 2. Standaard is de geconfigureerde standaardduur."
         },
         "loop_running_sec": {
           "name": "Looptijd lus",
-          "description": "Seconden om te draaien voor elke pauze; 0 schakelt de lus uit."
+          "description": "Seconden om te draaien voor elke pauze, minstens 2; 0 schakelt de lus uit. Lovense documenteert lussen voor functies, niet voor patronen, dus dit heeft hier mogelijk geen effect."
         },
         "loop_pause_sec": {
           "name": "Pauzetijd lus",
-          "description": "Seconden om te pauzeren tussen de lussen."
+          "description": "Seconden om te pauzeren tussen de lussen, minstens 2; 0 betekent geen pauze. Lovense documenteert lussen voor functies, niet voor patronen, dus dit heeft hier mogelijk geen effect."
         }
       }
     },
@@ -292,7 +295,7 @@
         },
         "time_sec": {
           "name": "Duur",
-          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt. Standaard is de geconfigureerde standaardduur."
+          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt, anders minstens 2. Standaard is de geconfigureerde standaardduur."
         }
       }
     },
@@ -306,15 +309,15 @@
         },
         "time_sec": {
           "name": "Duur",
-          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt. Standaard is de geconfigureerde standaardduur."
+          "description": "Totale looptijd in seconden; 0 draait totdat het wordt gestopt, anders minstens 2. Standaard is de geconfigureerde standaardduur."
         },
         "loop_running_sec": {
           "name": "Looptijd lus",
-          "description": "Seconden om te draaien voor elke pauze; 0 schakelt de lus uit."
+          "description": "Seconden om te draaien voor elke pauze, minstens 2; 0 schakelt de lus uit."
         },
         "loop_pause_sec": {
           "name": "Pauzetijd lus",
-          "description": "Seconden om te pauzeren tussen de lussen."
+          "description": "Seconden om te pauzeren tussen de lussen, minstens 2; 0 betekent geen pauze."
         },
         "stop_previous": {
           "name": "Vorige commando's stoppen",

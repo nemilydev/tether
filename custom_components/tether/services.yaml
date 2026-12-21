@@ -28,7 +28,8 @@ play_pattern:
       default: 1000
       selector:
         number:
-          min: 100
+          # Lovense needs more than 100 ms; YAML accepts 101 to 199 as well.
+          min: 200
           max: 5000
           step: 100
           unit_of_measurement: ms

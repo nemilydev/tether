@@ -504,31 +504,38 @@ class TetherOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            # Lovense takes 0 (run until stopped) or more than 1 second.
+            if user_input[CONF_DEFAULT_TIME_SEC] == 1:
+                errors[CONF_DEFAULT_TIME_SEC] = "invalid_duration"
+            else:
+                return self.async_create_entry(data=user_input)
         entry = self.config_entry
         default_verify = entry.data.get(
             CONF_VERIFY_SSL, entry.data.get(CONF_CONNECTION_TYPE) != CONNECTION_LOCAL
         )
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_POLL_INTERVAL,
+                    default=entry.options.get(CONF_POLL_INTERVAL, SCAN_INTERVAL),
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
+                vol.Required(
+                    CONF_DEFAULT_TIME_SEC,
+                    default=entry.options.get(CONF_DEFAULT_TIME_SEC, 0),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
+                vol.Required(
+                    CONF_VERIFY_SSL,
+                    default=entry.options.get(CONF_VERIFY_SSL, default_verify),
+                ): bool,
+                vol.Required(
+                    CONF_STROKE_CONTROL_TYPE, default=stroke_control_type(entry)
+                ): _STROKE_SELECTOR,
+            }
+        )
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_POLL_INTERVAL,
-                        default=entry.options.get(CONF_POLL_INTERVAL, SCAN_INTERVAL),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
-                    vol.Required(
-                        CONF_DEFAULT_TIME_SEC,
-                        default=entry.options.get(CONF_DEFAULT_TIME_SEC, 0),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3600)),
-                    vol.Required(
-                        CONF_VERIFY_SSL,
-                        default=entry.options.get(CONF_VERIFY_SSL, default_verify),
-                    ): bool,
-                    vol.Required(
-                        CONF_STROKE_CONTROL_TYPE, default=stroke_control_type(entry)
-                    ): _STROKE_SELECTOR,
-                }
-            ),
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            errors=errors,
         )

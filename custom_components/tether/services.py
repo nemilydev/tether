@@ -39,13 +39,24 @@ SERVICE_STOP_ALL = "stop_all"
 SERVICE_RAMP = "ramp"
 
 MAX_PATTERN_STEPS = 50
+# Lovense requires a Pattern step interval of more than 100 ms.
+MIN_PATTERN_INTERVAL = 101
 # Function letters a Pattern rule accepts, in Lovense's documented order.
 PATTERN_FUNCTIONS = ("v", "r", "p", "t", "f", "s", "d", "o")
 # Home Assistant 2025.2 also takes ``hass``; later releases take only the call.
 _EXTRACT_TAKES_HASS = "hass" in inspect.signature(async_extract_entity_ids).parameters
 _ACTION_RE = re.compile(r"^([A-Za-z]+[0-9]?):([0-9]+(?:-[0-9]+)?)$")
 _LEVEL_LIMITS = {**FUNCTION_LIMITS, "All": VIBRATE_MAX}
-_SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600))
+
+
+def validate_duration(value: int) -> int:
+    """Reject 1 s: Lovense takes 0 (run until stopped) or more than 1 second."""
+    if value == 1:
+        raise vol.Invalid("Duration must be 0 or 2 to 3600 seconds")
+    return value
+
+
+_SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=3600), validate_duration)
 _RAMP_SECONDS = vol.All(vol.Coerce(int), vol.Range(min=0, max=300))
 
 
@@ -96,7 +107,7 @@ SCHEMAS: dict[str, vol.Schema] = {
                 cv.ensure_list, [vol.In(PATTERN_FUNCTIONS)], vol.Length(min=1)
             ),
             vol.Optional("interval", default=1000): vol.All(
-                vol.Coerce(int), vol.Range(min=100, max=5000)
+                vol.Coerce(int), vol.Range(min=MIN_PATTERN_INTERVAL, max=5000)
             ),
             vol.Optional("time_sec"): _SECONDS,
             vol.Optional("loop_running_sec", default=0): _SECONDS,
