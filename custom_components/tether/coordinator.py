@@ -69,6 +69,7 @@ _ERROR_MESSAGES = {
     "506": "Lovense server error; restart Lovense Remote",
     "507": "Lovense app is offline",
 }
+_CLOUD_FALLBACK_CODES = frozenset({"500", "501", "502", "503", "506", "507"})
 
 
 def _is_success_code(code: Any) -> bool:
@@ -163,6 +164,8 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._reconcile_requested = False
         self._reconcile_task: asyncio.Task[None] | None = None
         self._store = connection_store(hass, entry.entry_id)
+        # Device registry ID of the Lovense Remote hub, set during entry setup.
+        self.hub_device_id: str | None = None
         if self.connection_type == CONNECTION_LOCAL:
             self.device_info = {
                 "host": config[CONF_LOCAL_HOST],
@@ -185,10 +188,17 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch current toys, using the configured connection mode."""
         try:
-            if not self.device_info:
+            if not self.device_info and not self.cloud_available:
                 return {"status": "awaiting_pairing", "toys": self.toy_data}
             revision = self._toy_revision
-            toys = await self._async_fetch_toys()
+            try:
+                toys = await self._async_fetch_toys()
+            except UpdateFailed as err:
+                if self.device_info or isinstance(err, LovenseConnectionUnavailable):
+                    raise
+                # Not paired yet: the cloud is the only route, and a failure
+                # there must not block setup while waiting for the callback.
+                raise LovenseConnectionUnavailable(str(err)) from err
             if revision == self._toy_revision:
                 self.toy_data = toys
             # Otherwise a callback landed mid-read and its reconcile read wins.
@@ -197,6 +207,15 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise UpdateFailed(f"Error communicating with Lovense: {err}") from err
+
+    @property
+    def cloud_available(self) -> bool:
+        """Return whether commands and toy reads can go through the cloud API."""
+        return bool(
+            self.connection_type != CONNECTION_LOCAL
+            and self.developer_token
+            and self.user_id
+        )
 
     async def _async_fetch_toys(self) -> dict[str, dict[str, Any]]:
         """Read toys locally, falling back to the cloud API for Standard entries."""
@@ -262,6 +281,8 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         http_port = info.get("httpPort")
         if domain and https_port:
             candidates.append((f"https://{domain}:{int(https_port)}/command", self.verify_ssl))
+        if domain and http_port:
+            candidates.append((f"http://{domain}:{int(http_port)}/command", None))
         if isinstance(domain, str):
             match = _DASHED_IP_DOMAIN.fullmatch(domain)
             if match:
@@ -359,7 +380,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _command_lock(self, toy_id: str | None) -> asyncio.Lock:
         return self._command_locks.setdefault(toy_id, asyncio.Lock())
 
-    async def send_command_local(self, command: str, **kwargs: Any) -> dict[str, Any]:
+    async def send_command(self, command: str, **kwargs: Any) -> dict[str, Any]:
         """Send a command over local LAN, falling back to the cloud API if configured.
 
         A command sent to a toy replaces whatever it was doing, so it also ends
@@ -444,11 +465,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self, payload: dict[str, Any], toy_id: str | None
     ) -> dict[str, Any]:
         """Deliver one command payload through the first transport that answers."""
-        cloud_available = bool(
-            self.connection_type != CONNECTION_LOCAL
-            and self.developer_token
-            and self.user_id
-        )
+        cloud_available = self.cloud_available
         if not self.device_info and not cloud_available:
             raise UpdateFailed("No Lovense device connection is available")
         errors: list[Exception] = []
@@ -456,7 +473,9 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for url, ssl in self._local_candidates():
                 try:
                     return await self._post_command(url, payload, ssl)
-                except LovenseCommandError:
+                except LovenseCommandError as err:
+                    if str(err.code) in _CLOUD_FALLBACK_CODES and cloud_available:
+                        continue
                     raise
                 except (aiohttp.ClientError, TimeoutError, UpdateFailed) as err:
                     errors.append(err)
@@ -615,7 +634,7 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if position is not None:
             if changes:
                 raise ValueError("Position cannot be combined with other actuator settings")
-            await self.send_command_local(
+            await self.send_command(
                 CMD_POSITION,
                 value=str(int(position)),
                 toy=toy_id,

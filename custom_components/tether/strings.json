@@ -149,6 +149,18 @@
         "fireworks": "Fireworks",
         "earthquake": "Earthquake"
       }
+    },
+    "pattern_function": {
+      "options": {
+        "v": "Vibrate",
+        "r": "Rotate",
+        "p": "Pump",
+        "t": "Thrusting",
+        "f": "Fingering",
+        "s": "Suction",
+        "d": "Depth",
+        "o": "Oscillate"
+      }
     }
   },
   "entity": {
@@ -242,11 +254,15 @@
   "services": {
     "play_pattern": {
       "name": "Play pattern",
-      "description": "Plays a custom sequence of vibration strengths on the targeted toys.",
+      "description": "Plays a custom sequence of strengths on the chosen functions of the targeted toys.",
       "fields": {
         "pattern": {
           "name": "Strength steps",
           "description": "Semicolon-separated strengths from 0 to 20, at most 50 steps."
+        },
+        "functions": {
+          "name": "Functions",
+          "description": "Which functions the pattern drives; vibration only by default."
         },
         "interval": {
           "name": "Step interval",
@@ -329,6 +345,10 @@
         "decay": {
           "name": "Decay",
           "description": "Seconds taken to return to off."
+        },
+        "wait": {
+          "name": "Wait until finished",
+          "description": "Keep the action running until the ramp ends. Turn off to start the ramp in the background and continue right away."
         }
       }
     }

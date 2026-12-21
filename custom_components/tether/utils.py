@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import urlparse
 
-from .const import CMD_FUNCTION, CONF_STROKE_CONTROL_TYPE, STROKE_CONTROL_LIGHTS
+from .const import CMD_FUNCTION, CMD_POSITION, CONF_STROKE_CONTROL_TYPE, STROKE_CONTROL_LIGHTS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -224,6 +224,8 @@ def next_actuator_state(
     not re-sent, while an over-reported one would restart a stopped actuator the
     next time combined state is sent.
     """
+    if command == CMD_POSITION:
+        return dict(state)
     if command != CMD_FUNCTION:
         return {}
     action = str(payload.get("action", "")).strip()
@@ -253,7 +255,7 @@ def next_actuator_state(
 def parse_toy_functions(toy_info: dict[str, Any]) -> list[str]:
     """Parse available functions from toy information."""
     functions = []
-    
+
     # Get short function names (v, r, p, etc.)
     short_names = toy_info.get("shortFunctionNames", [])
     full_names = toy_info.get("fullFunctionNames", [])
@@ -267,17 +269,20 @@ def parse_toy_functions(toy_info: dict[str, Any]) -> list[str]:
             full_names = json.loads(full_names)
         except json.JSONDecodeError:
             full_names = [name.strip() for name in full_names.split(",")]
-    
+
     # Map short names to standard actions
     function_map = {
         "v": "Vibrate",
-        "r": "Rotate", 
+        "r": "Rotate",
         "p": "Pump",
         "t": "Thrusting",
         "f": "Fingering",
         "s": "Suction",
         "d": "Depth",
         "o": "Oscillate",
+        "v1": "Vibrate1",
+        "v2": "Vibrate2",
+        "v3": "Vibrate3",
     }
     canonical_names = {
         name.lower(): name
@@ -297,13 +302,13 @@ def parse_toy_functions(toy_info: dict[str, Any]) -> list[str]:
             "Position",
         )
     }
-    
+
     # Convert short names
     for short_name in short_names if isinstance(short_names, list) else []:
         mapped = function_map.get(str(short_name).lower())
         if mapped:
             functions.append(mapped)
-    
+
     # Add full names
     if isinstance(full_names, list):
         functions.extend(
@@ -311,35 +316,35 @@ def parse_toy_functions(toy_info: dict[str, Any]) -> list[str]:
             for name in full_names
             if name
         )
-    
+
     # Remove duplicates and return
     return list(dict.fromkeys(functions))
 
 
 def supports_position_control(toy_info: dict[str, Any]) -> bool:
-    """Check if device supports position control (like Solace Pro)."""
-    toy_type = str(toy_info.get("toyType", "")).lower()
-    toy_name = str(toy_info.get("name", "")).lower()
-    
-    # Check for Solace Pro specifically
-    if "solace" in toy_type or "solace" in toy_name:
+    """Return whether the toy accepts the Position command.
+
+    Lovense documents Position for the Solace Pro only, so other strokers,
+    including the original Solace, are left out unless they report the
+    Position function themselves.
+    """
+    if "Position" in parse_toy_functions(toy_info):
         return True
-    
-    # Check for position-related functions
-    functions = parse_toy_functions(toy_info)
-    position_keywords = ["position", "stroke", "linear"]
-    
     return any(
-        keyword in " ".join(functions).lower() 
-        for keyword in position_keywords
+        "solacepro" in _compact(toy_info.get(key)) for key in ("toyType", "name")
     )
+
+
+def _compact(value: Any) -> str:
+    """Lowercase letters and digits only, so "Solace Pro" matches "solace_pro"."""
+    return "".join(char for char in str(value or "").lower() if char.isalnum())
 
 
 def format_device_name(toy_info: dict[str, Any]) -> str:
     """Format a user-friendly device name."""
     name = str(toy_info.get("name") or "Lovense Device")
     nickname = str(toy_info.get("nickName") or "")
-    
+
     return nickname or name
 
 
@@ -349,12 +354,12 @@ def is_device_connected(toy_info: dict[str, Any]) -> bool:
     status = toy_info.get("status")
     if status is not None:
         return str(status).lower() in {"1", "true", "connected"}
-    
+
     # Check connected field
     connected = toy_info.get("connected")
     if connected is not None:
         return connected is True or str(connected).lower() in {"1", "true", "connected"}
-    
+
     # Default to unknown/disconnected
     return False
 
@@ -367,7 +372,7 @@ def get_battery_level(toy_info: dict[str, Any]) -> int | None:
             return max(0, min(100, int(battery)))
         except (TypeError, ValueError):
             _LOGGER.debug("Ignoring invalid Lovense battery value")
-    
+
     return None
 
 

@@ -1,7 +1,7 @@
 """Vibration, pump and stroke intensity exposed as dimmable lights."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
@@ -27,6 +27,7 @@ from .entity import EntityFactories, TetherEntity, async_setup_toy_entities
 from .utils import parse_toy_functions, stroke_control_type
 
 STROKE_MAX = 20
+VIBRATE_FUNCTIONS = frozenset({"Vibrate", "Vibrate1", "Vibrate2", "Vibrate3"})
 
 PARALLEL_UPDATES = 0
 
@@ -44,7 +45,9 @@ async def async_setup_entry(
         # Toys that do not report capabilities are treated as plain vibrators.
         functions = parse_toy_functions(toy_info) or ["Vibrate"]
         factories: dict[str, Any] = {}
-        if "Vibrate" in functions:
+        # Vibrate drives every motor, so toys that only list their motors
+        # (Vibrate1, Vibrate2, ...) get the vibration light too.
+        if any(function in VIBRATE_FUNCTIONS for function in functions):
             factories["vibration"] = lambda: TetherVibrationLight(coordinator, toy_id, toy_info)
         if "Pump" in functions:
             factories["pump"] = lambda: TetherLevelLight(
@@ -67,7 +70,7 @@ class TetherLight(TetherEntity, LightEntity):
     """
 
     _attr_color_mode = ColorMode.BRIGHTNESS
-    _attr_supported_color_modes = {ColorMode.BRIGHTNESS}
+    _attr_supported_color_modes: ClassVar[set[ColorMode]] = {ColorMode.BRIGHTNESS}
     _field: str
     _maximum: int
     _default_brightness = 128
@@ -141,7 +144,7 @@ class TetherVibrationLight(TetherLight):
     async def async_turn_on(self, **kwargs: Any) -> None:
         effect = kwargs.get(ATTR_EFFECT)
         if effect in PRESETS:
-            await self.coordinator.send_command_local(
+            await self.coordinator.send_command(
                 CMD_PRESET, name=effect, timeSec=0, toy=self.toy_id
             )
             return
@@ -150,7 +153,7 @@ class TetherVibrationLight(TetherLight):
     async def async_turn_off(self, **kwargs: Any) -> None:
         if self.effect is not None and not self._level:
             # A preset is not an actuator level, so stop the toy outright.
-            await self.coordinator.send_command_local(
+            await self.coordinator.send_command(
                 CMD_FUNCTION, action="Stop", timeSec=0, toy=self.toy_id, apiVer=1
             )
             return
@@ -160,7 +163,7 @@ class TetherVibrationLight(TetherLight):
 class TetherLevelLight(TetherLight):
     """Pump (0-3) or thrust speed (0-20, the "stroke" light) mapped onto brightness."""
 
-    _COMMAND_FIELDS = {"pump": "pump", "stroke": "thrusting"}
+    _COMMAND_FIELDS: ClassVar[dict[str, str]] = {"pump": "pump", "stroke": "thrusting"}
 
     def __init__(
         self,

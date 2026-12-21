@@ -149,6 +149,18 @@
         "fireworks": "Vuurwerk",
         "earthquake": "Aardbeving"
       }
+    },
+    "pattern_function": {
+      "options": {
+        "v": "Vibreren",
+        "r": "Roteren",
+        "p": "Pomp",
+        "t": "Stoten",
+        "f": "Vingeren",
+        "s": "Zuigkracht",
+        "d": "Diepte",
+        "o": "Oscilleren"
+      }
     }
   },
   "entity": {
@@ -242,11 +254,15 @@
   "services": {
     "play_pattern": {
       "name": "Patroon afspelen",
-      "description": "Speelt een aangepaste reeks vibratiesterktes af op het geselecteerde speelgoed.",
+      "description": "Speelt een aangepaste reeks sterktes af op de gekozen functies van het geselecteerde speelgoed.",
       "fields": {
         "pattern": {
           "name": "Sterktestappen",
           "description": "Sterktes van 0 tot 20, gescheiden door een puntkomma, maximaal 50 stappen."
+        },
+        "functions": {
+          "name": "Functies",
+          "description": "Welke functies het patroon aanstuurt; standaard alleen vibreren."
         },
         "interval": {
           "name": "Stapinterval",
@@ -329,6 +345,10 @@
         "decay": {
           "name": "Afbouwen",
           "description": "Seconden die nodig zijn om terug te keren naar uit."
+        },
+        "wait": {
+          "name": "Wachten tot klaar",
+          "description": "Laat de actie lopen tot het opbouwen klaar is. Zet uit om het op de achtergrond te starten en meteen door te gaan."
         }
       }
     }

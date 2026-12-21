@@ -75,8 +75,15 @@ def toys_response(*toys: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
-    """Let Home Assistant load custom_components/tether."""
+def auto_enable_custom_integrations(request: pytest.FixtureRequest) -> None:
+    """Let Home Assistant load custom_components/tether.
+
+    Only tests that use ``hass`` get it: ``enable_custom_integrations`` depends
+    on the async ``hass`` fixture, which plain ``unittest.TestCase`` tests
+    cannot set up.
+    """
+    if "hass" in request.fixturenames:
+        request.getfixturevalue("enable_custom_integrations")
 
 
 @pytest.fixture

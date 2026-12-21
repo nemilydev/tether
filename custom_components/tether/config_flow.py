@@ -269,15 +269,28 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
                 if self._unique_id_taken(unique_id):
                     errors["base"] = "already_configured"
                 else:
+                    # Local entries never use a Lovense Remote address learned
+                    # from callbacks; drop it so a later switch back to the
+                    # Standard API cannot reach a stale or foreign app.
+                    await connection_store(self.hass, entry.entry_id).async_remove()
+                    options = dict(entry.options)
+                    if CONF_VERIFY_SSL in options:
+                        # The saved option overrides entry data, so keep it in
+                        # step with the choice made here.
+                        options[CONF_VERIFY_SSL] = data[CONF_VERIFY_SSL]
                     return self.async_update_reload_and_abort(
                         entry,
                         unique_id=unique_id,
                         title=f"Tether ({data[CONF_LOCAL_HOST]})",
                         data=data,
+                        options=options,
                     )
+        defaults = dict(entry.data)
+        if CONF_VERIFY_SSL in entry.options:
+            defaults[CONF_VERIFY_SSL] = entry.options[CONF_VERIFY_SSL]
         return self.async_show_form(
             step_id="reconfigure_local",
-            data_schema=_local_schema(user_input or dict(entry.data)),
+            data_schema=_local_schema(user_input or defaults),
             errors=errors,
         )
 
@@ -308,10 +321,13 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
             skip = bool(user_input.get(CONF_SKIP_PAIRING_CHECK))
             connection_info = await self._async_wait_for_pairing(wait=not skip)
             if connection_info is not None or skip:
+                store = connection_store(self.hass, entry.entry_id)
                 if connection_info:
-                    await connection_store(self.hass, entry.entry_id).async_save(
-                        connection_info
-                    )
+                    await store.async_save(connection_info)
+                else:
+                    # The stored address belongs to the previous pairing, which
+                    # may be another app or account; wait for a new callback.
+                    await store.async_remove()
                 return self.async_update_reload_and_abort(
                     entry,
                     unique_id=self._entry_data[CONF_USER_ID],

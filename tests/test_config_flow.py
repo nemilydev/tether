@@ -14,6 +14,7 @@ from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+import custom_components.tether as tether_integration
 from custom_components.tether.const import (
     API_GET_QRCODE,
     CONF_CONNECTION_INFO,
@@ -615,6 +616,7 @@ async def test_reconfigure_local(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {**LOCAL_INPUT, "host": new_host}
         )
+        await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert local_entry.unique_id == f"local:{new_host}:20010"
@@ -656,3 +658,134 @@ async def test_options_flow(hass: HomeAssistant, local_entry: MockConfigEntry) -
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert local_entry.options[CONF_STROKE_CONTROL_TYPE] == STROKE_CONTROL_BOTH
     assert local_entry.options[CONF_POLL_INTERVAL] == 60
+
+
+async def _reconfigure_standard(
+    hass: HomeAssistant, entry: MockConfigEntry, user_input: dict
+) -> dict:
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CONNECTION_TYPE: CONNECTION_STANDARD}
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], user_input)
+    assert result["step_id"] == "reconfigure_pair"
+    return result
+
+
+async def test_reconfigure_reloads_a_loaded_entry_once(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    assert await hass.config_entries.async_setup(local_entry.entry_id)
+    await hass.async_block_till_done()
+    new_host = "192.0.2.20"
+    mock_local_api.post(f"http://{new_host}:20010/command", json=toys_response())
+    result = await local_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CONNECTION_TYPE: CONNECTION_LOCAL}
+    )
+    setup_entry = AsyncMock(wraps=tether_integration.async_setup_entry)
+    with patch.object(tether_integration, "async_setup_entry", setup_entry):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**LOCAL_INPUT, "host": new_host}
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert setup_entry.await_count == 1
+    assert local_entry.state is ConfigEntryState.LOADED
+
+
+async def test_reconfigure_local_tls_choice_overrides_saved_option(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    saved_options = {
+        CONF_POLL_INTERVAL: 60,
+        CONF_DEFAULT_TIME_SEC: 5,
+        CONF_VERIFY_SSL: False,
+        CONF_STROKE_CONTROL_TYPE: STROKE_CONTROL_BOTH,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=f"local:{LOCAL_HOST}:20010",
+        data={**LOCAL_DATA, CONF_VERIFY_SSL: True},
+        options=saved_options,
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.post(f"https://{LOCAL_HOST}:30010/command", json=toys_response())
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CONNECTION_TYPE: CONNECTION_LOCAL}
+    )
+    # The form starts from the setting that is actually in effect.
+    defaults = {
+        str(key): key.default() for key in result["data_schema"].schema
+    }
+    assert defaults[CONF_VERIFY_SSL] is False
+
+    with patch("custom_components.tether.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {**LOCAL_INPUT, "port": 30010, "use_https": True, "verify_ssl": True},
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_VERIFY_SSL] is True
+    assert entry.options == {**saved_options, CONF_VERIFY_SSL: True}
+    assert LovenseCoordinator(hass, entry).verify_ssl is True
+
+
+async def test_reconfigure_local_forgets_callback_address(
+    hass: HomeAssistant, standard_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    store = connection_store(hass, standard_entry.entry_id)
+    await store.async_save(CONNECTION_INFO)
+    result = await standard_entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CONNECTION_TYPE: CONNECTION_LOCAL}
+    )
+    with patch("custom_components.tether.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], LOCAL_INPUT)
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert standard_entry.data[CONF_CONNECTION_TYPE] == CONNECTION_LOCAL
+    assert await store.async_load() is None
+
+
+async def test_reconfigure_standard_without_callback_forgets_old_address(
+    hass: HomeAssistant, standard_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    store = connection_store(hass, standard_entry.entry_id)
+    await store.async_save(CONNECTION_INFO)
+    aioclient_mock.post(API_GET_QRCODE, json=QR_RESPONSE)
+    result = await _reconfigure_standard(
+        hass, standard_entry, {**STANDARD_INPUT, "user_id": "other-user"}
+    )
+    with patch("custom_components.tether.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"skip_pairing_check": True}
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert standard_entry.data[CONF_USER_ID] == "other-user"
+    assert standard_entry.data[CONF_UTOKEN] != UTOKEN
+    # Commands must not reach the app paired before the reconfigure.
+    assert await store.async_load() is None
+    assert LovenseCoordinator(hass, standard_entry).device_info == {}
+
+
+async def test_reconfigure_standard_saves_the_new_callback_address(
+    hass: HomeAssistant, standard_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    store = connection_store(hass, standard_entry.entry_id)
+    await store.async_save(CONNECTION_INFO)
+    aioclient_mock.post(API_GET_QRCODE, json=QR_RESPONSE)
+    result = await _reconfigure_standard(hass, standard_entry, STANDARD_INPUT)
+    pending = hass.data[DOMAIN][PENDING_PAIRINGS][USER_ID]
+    new_info = {"domain": "192-0-2-55.lovense.club", "httpsPort": 30010}
+    body = json.dumps({**CALLBACK_PAYLOAD, "utoken": pending["utoken"], **new_info})
+    assert (await _callback(hass, body.encode())).status == 200
+    with patch("custom_components.tether.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert standard_entry.data[CONF_UTOKEN] == pending["utoken"]
+    assert await store.async_load() == new_info

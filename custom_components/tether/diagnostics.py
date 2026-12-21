@@ -47,9 +47,19 @@ async def async_get_config_entry_diagnostics(
     """Return redacted connection and coordinator state for troubleshooting."""
     coordinator = entry.runtime_data
     toys = (coordinator.data or {}).get("toys", {})
-    # Toy IDs are hardware identifiers, so the mapping keys are replaced too.
-    anonymized_toys = {
-        f"toy_{index}": toy for index, toy in enumerate(toys.values(), start=1)
+    # Toy IDs are hardware identifiers, so the mapping keys are replaced too,
+    # consistently across the toy list and Tether's assumed toy state.
+    aliases: dict[str, str] = {}
+    for toy_id in [*toys, *coordinator.toy_settings, *coordinator.toy_presets]:
+        aliases.setdefault(toy_id, f"toy_{len(aliases) + 1}")
+    anonymized_toys = {aliases[toy_id]: toy for toy_id, toy in toys.items()}
+    assumed_state = {
+        aliases[toy_id]: {
+            "settings": coordinator.toy_settings.get(toy_id, {}),
+            "preset": coordinator.toy_presets.get(toy_id),
+        }
+        for toy_id in aliases
+        if toy_id in coordinator.toy_settings or toy_id in coordinator.toy_presets
     }
     return async_redact_data(
         {
@@ -63,6 +73,7 @@ async def async_get_config_entry_diagnostics(
                 "status": (coordinator.data or {}).get("status"),
                 "last_update_success": coordinator.last_update_success,
                 "toys": anonymized_toys,
+                "assumed_state": assumed_state,
             },
         },
         TO_REDACT,

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import aiohttp
 import pytest
+import voluptuous as vol
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
@@ -20,7 +21,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service as service_helper
 from homeassistant.util.yaml import load_yaml_dict
 
-from custom_components.tether.const import API_COMMAND_SERVER, DOMAIN
+from custom_components.tether.const import (
+    API_COMMAND_SERVER,
+    CONF_CONNECTION_INFO,
+    CONF_POLL_INTERVAL,
+    DOMAIN,
+)
 from custom_components.tether.coordinator import active_coordinator, connection_store
 from custom_components.tether.diagnostics import async_get_config_entry_diagnostics
 
@@ -28,6 +34,7 @@ from .conftest import (
     LOCAL_DATA,
     LOCAL_HOST,
     LOCAL_URL,
+    STANDARD_DATA,
     STANDARD_LAN_URLS,
     TOY_ID,
     USER_ID,
@@ -292,6 +299,36 @@ def test_services_yaml_matches_home_assistant_schema() -> None:
     assert validated["send_function"]["fields"]["action"]["required"] is True
 
 
+async def test_standard_command_falls_back_to_cloud_after_local_application_error(
+    hass: HomeAssistant,
+    standard_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    for url in STANDARD_LAN_URLS:
+        aioclient_mock.post(url, json={"code": 501, "message": "Local API unavailable"})
+    aioclient_mock.post(API_COMMAND_SERVER, json=toys_response(toy()))
+    await _setup(hass, standard_entry)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "send_function",
+        {
+            "entity_id": _entity_id(hass, "light", standard_entry, "vibration"),
+            "action": "Vibrate:10",
+        },
+        blocking=True,
+    )
+
+    function_calls = [
+        call
+        for call in aioclient_mock.mock_calls
+        if str(call[1]) == API_COMMAND_SERVER
+        and call[2].get("command") == "Function"
+    ]
+    assert len(function_calls) == 1
+    assert function_calls[0][2]["action"] == "Vibrate:10"
+
+
 async def test_services_send_commands_to_targeted_toys(
     hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
 ) -> None:
@@ -383,7 +420,7 @@ async def test_services_validate_actions(
     await _setup(hass, local_entry)
     light = _entity_id(hass, "light", local_entry, "vibration")
     for action in ("Vibrate:99", "Explode:1", "Stroke:0-50"):
-        with pytest.raises(Exception):
+        with pytest.raises(vol.Invalid):
             await hass.services.async_call(
                 DOMAIN, "send_function", {"entity_id": light, "action": action}, blocking=True
             )
@@ -484,6 +521,25 @@ async def test_callback_updates_coordinator(
     assert coordinator.device_info["domain"] == "192-0-2-55.lovense.club"
     assert "utoken" not in coordinator.device_info
     assert coordinator.data["toys"][TOY_ID]["battery"] == 42
+
+
+async def test_callback_http_port_builds_regular_domain_http_candidate(
+    hass: HomeAssistant,
+    standard_entry: MockConfigEntry,
+    mock_standard_api: AiohttpClientMocker,
+) -> None:
+    await _setup(hass, standard_entry)
+    coordinator = standard_entry.runtime_data
+    coordinator.device_info = {
+        "domain": "remote.lovense.club",
+        "httpPort": 20010,
+        "httpsPort": 30010,
+    }
+
+    candidates = coordinator._local_candidates()
+
+    assert ("https://remote.lovense.club:30010/command", True) in candidates
+    assert ("http://remote.lovense.club:20010/command", None) in candidates
 
 
 async def test_callback_cannot_redirect_commands(
@@ -632,5 +688,95 @@ async def test_local_diagnostics_redact_host(
     hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
 ) -> None:
     await _setup(hass, local_entry)
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": _entity_id(hass, "light", local_entry, "vibration"), "brightness": 255},
+        blocking=True,
+    )
     diagnostics = await async_get_config_entry_diagnostics(hass, local_entry)
-    assert LOCAL_HOST not in json.dumps(diagnostics)
+    dumped = json.dumps(diagnostics)
+    assert LOCAL_HOST not in dumped
+    assert TOY_ID not in dumped
+    assert diagnostics["coordinator"]["assumed_state"] == {
+        "toy_1": {"settings": {"vibration": 20}, "preset": None}
+    }
+
+
+def _unpaired_standard_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """A Standard entry created with "Continue without waiting for the callback"."""
+    data = {key: value for key, value in STANDARD_DATA.items() if key != CONF_CONNECTION_INFO}
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=USER_ID, data=data)
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_unpaired_standard_entry_uses_cloud_until_callback(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    entry = _unpaired_standard_entry(hass)
+    aioclient_mock.post(API_COMMAND_SERVER, json=toys_response(toy()))
+    await _setup(hass, entry)
+
+    assert entry.state is ConfigEntryState.LOADED
+    light = _entity_id(hass, "light", entry, "vibration")
+    assert hass.states.get(light).state == "off"
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": light, "brightness": 255}, blocking=True
+    )
+    command = aioclient_mock.mock_calls[-1]
+    assert str(command[1]) == API_COMMAND_SERVER
+    assert command[2]["action"] == "Vibrate:20"
+    assert command[2]["uid"] == USER_ID
+
+
+@pytest.mark.parametrize(
+    "cloud_reply",
+    [{"exc": aiohttp.ClientConnectionError()}, {"json": {"code": 507, "message": "offline"}}],
+)
+async def test_unpaired_standard_entry_loads_while_cloud_fails(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, cloud_reply: dict
+) -> None:
+    entry = _unpaired_standard_entry(hass)
+    aioclient_mock.post(API_COMMAND_SERVER, **cloud_reply)
+    await _setup(hass, entry)
+
+    # Waiting for the pairing callback is not a setup failure.
+    assert entry.state is ConfigEntryState.LOADED
+    assert not entry.runtime_data.last_update_success
+
+
+async def test_only_option_changes_reload_through_the_update_listener(
+    hass: HomeAssistant, local_entry: MockConfigEntry, mock_local_api: AiohttpClientMocker
+) -> None:
+    await _setup(hass, local_entry)
+    with patch.object(hass.config_entries, "async_reload", return_value=True) as reload:
+        hass.config_entries.async_update_entry(local_entry, title="Bedroom phone")
+        await hass.async_block_till_done()
+        assert reload.call_count == 0
+
+        hass.config_entries.async_update_entry(
+            local_entry, options={CONF_POLL_INTERVAL: 60}
+        )
+        await hass.async_block_till_done()
+        assert reload.call_count == 1
+
+
+async def test_toy_listing_only_its_motors_gets_a_vibration_light(
+    hass: HomeAssistant, local_entry: MockConfigEntry, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.post(
+        LOCAL_URL,
+        json=toys_response(toy(fullFunctionNames=["Vibrate1", "Vibrate2"])),
+    )
+    await _setup(hass, local_entry)
+    light = _entity_id(hass, "light", local_entry, "vibration")
+    for key in ("vibrate1", "vibrate2"):
+        _entity_id(hass, "number", local_entry, key)
+
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": light, "brightness": 255}, blocking=True
+    )
+    # Vibrate drives every motor of the toy.
+    assert _commands(aioclient_mock)[-1]["action"] == "Vibrate:20"
+    assert hass.states.get(light).state == "on"
