@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import urlparse
@@ -177,6 +178,56 @@ def qr_markdown(image_url: str) -> str:
     return f"![Lovense pairing QR code]({safe_url})\n\n[Open the QR code in a new tab]({safe_url})"
 
 
+LOVENSE_DOMAIN = re.compile(
+    r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+lovense\.club$",
+    re.IGNORECASE | re.ASCII,
+)
+PORT_KEYS = ("httpsPort", "httpPort", "wsPort", "wssPort")
+
+
+def valid_port(value: Any) -> bool:
+    """Return whether a reported port is an integer from 1 to 65535."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return False
+    try:
+        return 1 <= int(value) <= 65535
+    except (TypeError, ValueError):
+        return False
+
+
+def valid_connection_fields(data: Mapping[str, Any]) -> bool:
+    """Return whether a reported Lovense Remote address is safe to send commands to.
+
+    Commands go wherever this address points, so only ``*.lovense.club`` hosts
+    and integer ports are accepted.
+    """
+    domain = data.get("domain")
+    if domain is not None and (
+        not isinstance(domain, str) or len(domain) > 253 or not LOVENSE_DOMAIN.fullmatch(domain)
+    ):
+        return False
+    return all(data.get(key) is None or valid_port(data[key]) for key in PORT_KEYS)
+
+
+def socket_toys(toy_list: Any, *, online: bool = True) -> dict[str, dict[str, Any]]:
+    """Convert a Socket API ``toyList`` into the GetToys toy mapping.
+
+    A toy only counts as connected while the app itself is online.
+    """
+    toys: dict[str, dict[str, Any]] = {}
+    for item in toy_list if isinstance(toy_list, list) else []:
+        if not isinstance(item, dict) or item.get("id") in (None, ""):
+            continue
+        toy = {key: value for key, value in item.items() if key != "nickname"}
+        if item.get("nickname"):
+            toy["nickName"] = item["nickname"]
+        connected = online and item.get("connected") in (True, 1, "1", "true")
+        toy["status"] = 1 if connected else 0
+        toy["connected"] = connected
+        toys[str(item["id"])] = toy
+    return toys
+
+
 def connection_info_from_callback(data: Mapping[str, Any]) -> dict[str, Any]:
     """Keep only the callback fields needed to reconnect to Lovense Remote."""
     return {
@@ -317,8 +368,26 @@ def parse_toy_functions(toy_info: dict[str, Any]) -> list[str]:
             if name
         )
 
+    if not functions:
+        # The Socket API reports a toy type but no function names.
+        functions.extend(_TOY_TYPE_FUNCTIONS.get(_compact(toy_info.get("toyType")), ()))
+
     # Remove duplicates and return
     return list(dict.fromkeys(functions))
+
+
+# Functions of toys whose type alone tells them apart from a plain vibrator,
+# for toys that report no function names. Other types get a vibration control.
+_TOY_TYPE_FUNCTIONS: dict[str, tuple[str, ...]] = {
+    "nora": ("Vibrate", "Rotate"),
+    "max": ("Vibrate", "Pump"),
+    "flexer": ("Vibrate", "Fingering"),
+    "gravity": ("Vibrate", "Thrusting"),
+    "osci": ("Vibrate", "Oscillate"),
+    "tenera": ("Suction",),
+    "solace": ("Thrusting",),
+    "solacepro": ("Thrusting", "Stroke"),
+}
 
 
 def supports_position_control(toy_info: dict[str, Any]) -> bool:

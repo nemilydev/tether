@@ -4,7 +4,6 @@ from __future__ import annotations
 import hmac
 import json
 import logging
-import re
 import time
 from typing import Any
 
@@ -26,15 +25,10 @@ from .const import (
     PENDING_PAIRINGS,
 )
 from .coordinator import LovenseCoordinator, active_coordinators, connection_store
-from .utils import connection_info_from_callback, normalize_toys
+from .utils import connection_info_from_callback, normalize_toys, valid_connection_fields
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_CALLBACK_BYTES = 1024 * 1024
-_LOVENSE_DOMAIN = re.compile(
-    r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+lovense\.club$",
-    re.IGNORECASE | re.ASCII,
-)
-_PORT_KEYS = ("httpsPort", "httpPort", "wsPort", "wssPort")
 # The endpoint is public, so rejected requests are logged as warnings at most
 # this often to keep anyone from flooding the log.
 _REJECTION_LOG_INTERVAL = 300  # seconds
@@ -45,15 +39,6 @@ def _secure_equal(left: str, right: str) -> bool:
     return hmac.compare_digest(
         left.encode(errors="surrogatepass"), right.encode(errors="surrogatepass")
     )
-
-
-def _valid_port(value: Any) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        return False
-    try:
-        return 1 <= int(value) <= 65535
-    except (TypeError, ValueError):
-        return False
 
 
 class LovenseCallbackView(HomeAssistantView):
@@ -131,17 +116,8 @@ class LovenseCallbackView(HomeAssistantView):
         coordinator = coordinators[0] if coordinators else None
         retry_entry = retry_entries[0] if retry_entries else None
 
-        domain = data.get("domain")
-        if domain is not None and (
-            not isinstance(domain, str)
-            or len(domain) > 253
-            or not _LOVENSE_DOMAIN.fullmatch(domain)
-        ):
-            return web.Response(text="Invalid Lovense domain", status=400)
-        if any(
-            data.get(key) is not None and not _valid_port(data[key]) for key in _PORT_KEYS
-        ):
-            return web.Response(text="Invalid port", status=400)
+        if not valid_connection_fields(data):
+            return web.Response(text="Invalid Lovense address", status=400)
 
         update = dict(data)
         if "toys" in data:

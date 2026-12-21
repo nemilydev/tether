@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect Tether",
-        "description": "Choose a direct local connection or Lovense Standard API pairing.",
+        "description": "Choose a direct local connection, the Lovense Socket API or Lovense Standard API pairing.",
         "data": {
           "connection_type": "Connection type"
         }
@@ -40,6 +40,22 @@
           "callback_url": "The same callback URL saved in the Lovense developer dashboard. Its path must end in `/api/tether/callback`."
         }
       },
+      "socket": {
+        "title": "Lovense Socket API",
+        "description": "Home Assistant connects out to Lovense, so it does not need to be reachable from the internet. You need a Lovense developer account.",
+        "data": {
+          "developer_token": "Developer token",
+          "lovense_platform": "Website name",
+          "user_id": "User ID",
+          "user_name": "User name"
+        },
+        "data_description": {
+          "developer_token": "The developer token from the Lovense developer dashboard.",
+          "lovense_platform": "The website name exactly as it appears in the Lovense developer dashboard.",
+          "user_id": "Any stable identifier for this Home Assistant user, for example `home-assistant`.",
+          "user_name": "The name Lovense Remote shows for this connection."
+        }
+      },
       "pair": {
         "title": "Pair Lovense Remote",
         "description": "Scan this QR code with the **Lovense Remote** mobile app. Using Lovense Remote for PC? Enter the code **{pairing_code}** instead.\n\n{qr_code}\n\nAfter scanning, Lovense Remote reports its address to `{callback_url}`. Select **Submit** once the app shows it is connected. The QR code expires after 4 hours.",
@@ -48,6 +64,16 @@
         },
         "data_description": {
           "skip_pairing_check": "Only tick this if the callback URL cannot reach Home Assistant. Tether will then rely on the Lovense cloud API until Lovense Remote reaches the callback."
+        }
+      },
+      "socket_pair": {
+        "title": "Pair Lovense Remote",
+        "description": "Scan this QR code with the **Lovense Remote** mobile app.\n\n{qr_code}\n\nSelect **Submit** once the app shows it is connected. The QR code expires after 4 hours.",
+        "data": {
+          "skip_pairing_check": "Continue without waiting for Lovense Remote"
+        },
+        "data_description": {
+          "skip_pairing_check": "Tick this if Lovense Remote is closed right now. Toys appear once it connects."
         }
       },
       "reconfigure": {
@@ -86,6 +112,22 @@
           "callback_url": "The same callback URL saved in the Lovense developer dashboard. Its path must end in `/api/tether/callback`."
         }
       },
+      "reconfigure_socket": {
+        "title": "Lovense Socket API",
+        "description": "Home Assistant connects out to Lovense, so it does not need to be reachable from the internet. You need a Lovense developer account.",
+        "data": {
+          "developer_token": "Developer token",
+          "lovense_platform": "Website name",
+          "user_id": "User ID",
+          "user_name": "User name"
+        },
+        "data_description": {
+          "developer_token": "The developer token from the Lovense developer dashboard.",
+          "lovense_platform": "The website name exactly as it appears in the Lovense developer dashboard.",
+          "user_id": "Any stable identifier for this Home Assistant user, for example `home-assistant`.",
+          "user_name": "The name Lovense Remote shows for this connection."
+        }
+      },
       "reconfigure_pair": {
         "title": "Pair Lovense Remote",
         "description": "Scan this new QR code with the **Lovense Remote** mobile app. Using Lovense Remote for PC? Enter the code **{pairing_code}** instead.\n\n{qr_code}\n\nAfter scanning, Lovense Remote reports its address to `{callback_url}`. Select **Submit** once the app shows it is connected. The QR code expires after 4 hours.",
@@ -95,6 +137,16 @@
         "data_description": {
           "skip_pairing_check": "Only tick this if the callback URL cannot reach Home Assistant. Tether will then rely on the Lovense cloud API until Lovense Remote reaches the callback."
         }
+      },
+      "reconfigure_socket_pair": {
+        "title": "Pair Lovense Remote",
+        "description": "Scan this new QR code with the **Lovense Remote** mobile app.\n\n{qr_code}\n\nSelect **Submit** once the app shows it is connected. The QR code expires after 4 hours.",
+        "data": {
+          "skip_pairing_check": "Continue without waiting for Lovense Remote"
+        },
+        "data_description": {
+          "skip_pairing_check": "Tick this if Lovense Remote is closed right now. Toys appear once it connects."
+        }
       }
     },
     "error": {
@@ -102,7 +154,9 @@
       "cannot_connect": "Could not connect to Lovense or the API rejected the request.",
       "invalid_host": "Enter a valid IP address or hostname without a URL path.",
       "invalid_callback_url": "Enter a valid HTTP or HTTPS callback URL.",
-      "pairing_not_received": "Home Assistant has not received the pairing callback yet. Scan the QR code, wait a few seconds, then try again. Check that the callback URL in the Lovense developer dashboard matches and is reachable from your phone."
+      "pairing_not_received": "Home Assistant has not received the pairing callback yet. Scan the QR code, wait a few seconds, then try again. Check that the callback URL in the Lovense developer dashboard matches and is reachable from your phone.",
+      "invalid_auth": "Lovense rejected the developer token, website name or user ID.",
+      "socket_pairing_not_received": "Lovense has not reported a connected app yet. Scan the QR code, wait a few seconds, then try again."
     },
     "abort": {
       "already_configured": "This Lovense connection is already configured.",
@@ -135,6 +189,7 @@
     "connection_type": {
       "options": {
         "local": "Direct local connection (Game Mode)",
+        "socket": "Lovense Socket API (QR pairing, no internet exposure)",
         "standard": "Lovense Standard API (QR pairing)"
       }
     },

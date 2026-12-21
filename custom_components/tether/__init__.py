@@ -1,4 +1,4 @@
-"""Lovense control for Home Assistant over the local LAN or the Standard API."""
+"""Lovense control for Home Assistant over the local LAN, the Standard API or its Socket API."""
 from __future__ import annotations
 
 import logging
@@ -49,6 +49,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TetherConfigEntry) -> bo
     entry.runtime_data = coordinator
 
     coordinator.hub_device_id = async_create_hub_device(hass, entry).id
+    await coordinator.async_start_socket()
 
     try:
         await coordinator.async_config_entry_first_refresh()

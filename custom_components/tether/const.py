@@ -12,6 +12,7 @@ CONF_POLL_INTERVAL: Final = "poll_interval"
 CONF_DEFAULT_TIME_SEC: Final = "default_time_sec"
 CONNECTION_LOCAL: Final = "local"
 CONNECTION_STANDARD: Final = "standard"
+CONNECTION_SOCKET: Final = "socket"
 DEFAULT_LOCAL_PORT: Final = 20010
 
 # Configuration keys
@@ -23,6 +24,8 @@ CONF_STROKE_CONTROL_TYPE: Final = "stroke_control_type"
 CONF_UTOKEN: Final = "utoken"
 CONF_CONNECTION_INFO: Final = "connection_info"
 CONF_SKIP_PAIRING_CHECK: Final = "skip_pairing_check"
+# Website name registered in the Lovense Developer Dashboard (Socket API)
+CONF_PLATFORM: Final = "lovense_platform"
 
 # hass.data[DOMAIN] keys
 PENDING_PAIRINGS: Final = "_pending_pairings"
@@ -72,6 +75,10 @@ PRESETS: Final = ["pulse", "wave", "fireworks", "earthquake"]
 SCAN_INTERVAL: Final = 30  # seconds
 REQUEST_TIMEOUT: Final = 10  # seconds
 CALLBACK_RECONCILE_COOLDOWN: Final = 2  # seconds between callback-triggered reads
+# Socket API entries skip an unreachable Lovense Remote LAN address for this
+# long, so commands go straight through Lovense instead of waiting on timeouts.
+LOCAL_RETRY_INTERVAL: Final = 300  # seconds
+SOCKET_STARTUP_WAIT: Final = 10  # seconds to wait for the first device info
 
 # Stroke control options
 STROKE_CONTROL_LIGHTS: Final = "lights"  # Voice-friendly light entities

@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/github/downloads/nemilydev/tether/total?style=for-the-badge)](https://github.com/nemilydev/tether/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/nemilydev/tether?tab=MIT-1-ov-file)
 
-A Home Assistant integration for controlling Lovense toys, either directly over your local network or through the Lovense Standard API.
+A Home Assistant integration for controlling Lovense toys, directly over your local network, through the Lovense Socket API, or through the Lovense Standard API.
 
 Tether creates entities from each toy's reported capabilities: actuator lights and sliders, a preset selector, a stop button, and connectivity and battery diagnostics. Toys you connect in Lovense Remote later appear in Home Assistant automatically, without reloading the integration.
 
@@ -15,6 +15,7 @@ Tether creates entities from each toy's reported capabilities: actuator lights a
 - Home Assistant **2025.2.0** or newer.
 - The **Lovense Remote** app (mobile or PC) with your toys connected.
 - For a local connection: Home Assistant and Lovense Remote on a network that allows device-to-device HTTP.
+- For the Socket API: a Lovense developer account. Home Assistant does not need to be reachable from the internet.
 - For the Standard API: a Lovense developer account and a callback URL that Lovense Remote can reach (see below).
 
 ## Installation
@@ -51,6 +52,18 @@ Commands go straight from Home Assistant to Lovense Remote on your network; no L
 4. Leave **Use HTTPS** off unless you use Lovense Remote's HTTPS port (usually `30010`). Certificate verification can be turned off for its self-signed certificate.
 
 Tether sends a test request before creating the entry, so a wrong address is reported immediately. Give the phone or PC a fixed IP address (DHCP reservation) so the address does not change. If it does change, use **Reconfigure** on the integration entry.
+
+### Lovense Socket API (no internet exposure)
+
+Use this when Home Assistant cannot reach Lovense Remote directly and you don't want to expose Home Assistant to the internet. Home Assistant opens an outgoing connection to Lovense's servers, and Lovense pushes toy and battery updates over it, so no callback URL is needed.
+
+1. In the [Lovense Developer Dashboard](https://www.lovense.com/user/developer/info), copy your **developer token** and note your **website name** exactly as the dashboard shows it.
+2. In Tether, choose **Lovense Socket API** and enter the developer token, the website name, a user ID of your choice (for example `home-assistant`) and a display name.
+3. Tether shows the pairing QR code. Scan it with the Lovense Remote mobile app, then select **Submit**. QR codes expire after 4 hours. If Lovense Remote is closed right now, tick **Continue without waiting for Lovense Remote**; the toys appear once it connects.
+
+Commands go straight to Lovense Remote when Home Assistant is on the same network as the app, and through Lovense's servers otherwise. Lovense does not report whether a command sent through its servers reached the toy. After a failed attempt to reach the app on the local network, Tether sends commands through Lovense for the next 5 minutes, so they are not held up waiting for the local network to time out.
+
+Tether builds controls from each toy's reported functions. The Socket API reports only the toy type, so when Lovense Remote isn't reachable on your network, Tether picks controls from the type (for example rotation for Nora and the pump for Max) and offers vibration for other toys.
 
 ### Lovense Standard API
 
@@ -105,7 +118,7 @@ Open **Settings → Devices & services → Tether → Configure** to change:
 |---|---|---|
 | Polling interval | 30 s | How often toy state is read (5–3600 s). |
 | Default command duration | 0 s | Duration for commands that do not set one; `0` runs until stopped, otherwise at least 2 s. |
-| Verify TLS certificates | Off for local, on for Standard API | Verify HTTPS certificates when talking to Lovense Remote. |
+| Verify TLS certificates | Off for local, on for the Socket and Standard APIs | Verify HTTPS certificates when talking to Lovense Remote. |
 | Stroke controls | Lights | Expose stroking toys as lights, numbers, or both. |
 
 ## Services
@@ -175,6 +188,7 @@ Any toy that Lovense Remote lists, including Lush, Edge, Nora, Domi, Max (includ
 ## Troubleshooting
 
 - **"Failed to connect" during local setup.** Check that Game Mode → Enable LAN is on, that the IP and port match what Lovense Remote shows, and that the phone is awake and on the same network as Home Assistant. Some guest Wi-Fi networks block device-to-device traffic.
+- **"Lovense rejected the developer token, website name or user ID" during Socket API setup.** Copy the developer token again, and enter the website name exactly as the Lovense Developer Dashboard shows it, including capitals and spaces.
 - **Toys are unavailable after Home Assistant starts.** Tether keeps polling when Lovense Remote cannot be reached at startup. Open Lovense Remote and check the network connection; toys become available when it responds again. Other API errors can still cause setup to retry and are reported in the integration settings.
 - **Pairing never completes.** Open `https://<your-callback-host>/api/tether/callback` from your phone's mobile data. A `405 Method Not Allowed` response means the URL is reachable. Make sure the dashboard callback URL matches the one entered in Tether exactly.
 - **Logs show "Rejected Lovense callback with unknown credentials".** The callback came from a QR code of a removed or reconfigured entry. Pair again with the current QR code. To keep the log readable, this warning appears at most every five minutes, with a count of the requests rejected in between.

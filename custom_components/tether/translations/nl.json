@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Verbind Tether",
-        "description": "Kies een directe lokale verbinding of Lovense Standard API-koppeling.",
+        "description": "Kies een directe lokale verbinding, de Lovense Socket API of koppeling via de Lovense Standard API.",
         "data": {
           "connection_type": "Verbindingstype"
         }
@@ -40,6 +40,22 @@
           "callback_url": "Dezelfde callback-URL die is opgeslagen in het Lovense developer dashboard. Het pad moet eindigen op `/api/tether/callback`."
         }
       },
+      "socket": {
+        "title": "Lovense Socket API",
+        "description": "Home Assistant maakt zelf verbinding met Lovense, dus het hoeft niet bereikbaar te zijn vanaf het internet. Je hebt een Lovense-ontwikkelaarsaccount nodig.",
+        "data": {
+          "developer_token": "Ontwikkelaarstoken",
+          "lovense_platform": "Websitenaam",
+          "user_id": "Gebruikers-ID",
+          "user_name": "Gebruikersnaam"
+        },
+        "data_description": {
+          "developer_token": "Het ontwikkelaarstoken uit het Lovense-ontwikkelaarsdashboard.",
+          "lovense_platform": "De websitenaam precies zoals die in het Lovense-ontwikkelaarsdashboard staat.",
+          "user_id": "Een vaste ID voor deze Home Assistant-gebruiker, bijvoorbeeld `home-assistant`.",
+          "user_name": "De naam die Lovense Remote voor deze verbinding toont."
+        }
+      },
       "pair": {
         "title": "Koppel Lovense Remote",
         "description": "Scan deze QR-code met de mobiele app **Lovense Remote**. Gebruik je Lovense Remote voor pc? Voer in plaats daarvan de code **{pairing_code}** in.\n\n{qr_code}\n\nNa het scannen rapporteert Lovense Remote het adres aan `{callback_url}`. Selecteer **Indienen** zodra de app aangeeft dat deze is verbonden. De QR-code verloopt na 4 uur.",
@@ -48,6 +64,16 @@
         },
         "data_description": {
           "skip_pairing_check": "Vink dit alleen aan als de callback-URL Home Assistant niet kan bereiken. Tether zal dan vertrouwen op de Lovense cloud-API totdat Lovense Remote de callback bereikt."
+        }
+      },
+      "socket_pair": {
+        "title": "Lovense Remote koppelen",
+        "description": "Scan deze QR-code met de mobiele app **Lovense Remote**.\n\n{qr_code}\n\nSelecteer **Verzenden** zodra de app laat zien dat hij verbonden is. De QR-code verloopt na 4 uur.",
+        "data": {
+          "skip_pairing_check": "Doorgaan zonder op Lovense Remote te wachten"
+        },
+        "data_description": {
+          "skip_pairing_check": "Vink dit aan als Lovense Remote nu gesloten is. Het speelgoed verschijnt zodra de app verbinding maakt."
         }
       },
       "reconfigure": {
@@ -86,6 +112,22 @@
           "callback_url": "Dezelfde callback-URL die is opgeslagen in het Lovense developer dashboard. Het pad moet eindigen op `/api/tether/callback`."
         }
       },
+      "reconfigure_socket": {
+        "title": "Lovense Socket API",
+        "description": "Home Assistant maakt zelf verbinding met Lovense, dus het hoeft niet bereikbaar te zijn vanaf het internet. Je hebt een Lovense-ontwikkelaarsaccount nodig.",
+        "data": {
+          "developer_token": "Ontwikkelaarstoken",
+          "lovense_platform": "Websitenaam",
+          "user_id": "Gebruikers-ID",
+          "user_name": "Gebruikersnaam"
+        },
+        "data_description": {
+          "developer_token": "Het ontwikkelaarstoken uit het Lovense-ontwikkelaarsdashboard.",
+          "lovense_platform": "De websitenaam precies zoals die in het Lovense-ontwikkelaarsdashboard staat.",
+          "user_id": "Een vaste ID voor deze Home Assistant-gebruiker, bijvoorbeeld `home-assistant`.",
+          "user_name": "De naam die Lovense Remote voor deze verbinding toont."
+        }
+      },
       "reconfigure_pair": {
         "title": "Koppel Lovense Remote",
         "description": "Scan deze nieuwe QR-code met de mobiele app **Lovense Remote**. Gebruik je Lovense Remote voor pc? Voer in plaats daarvan de code **{pairing_code}** in.\n\n{qr_code}\n\nNa het scannen rapporteert Lovense Remote het adres aan `{callback_url}`. Selecteer **Indienen** zodra de app aangeeft dat deze is verbonden. De QR-code verloopt na 4 uur.",
@@ -95,6 +137,16 @@
         "data_description": {
           "skip_pairing_check": "Vink dit alleen aan als de callback-URL Home Assistant niet kan bereiken. Tether zal dan vertrouwen op de Lovense cloud-API totdat Lovense Remote de callback bereikt."
         }
+      },
+      "reconfigure_socket_pair": {
+        "title": "Lovense Remote koppelen",
+        "description": "Scan deze nieuwe QR-code met de mobiele app **Lovense Remote**.\n\n{qr_code}\n\nSelecteer **Verzenden** zodra de app laat zien dat hij verbonden is. De QR-code verloopt na 4 uur.",
+        "data": {
+          "skip_pairing_check": "Doorgaan zonder op Lovense Remote te wachten"
+        },
+        "data_description": {
+          "skip_pairing_check": "Vink dit aan als Lovense Remote nu gesloten is. Het speelgoed verschijnt zodra de app verbinding maakt."
+        }
       }
     },
     "error": {
@@ -102,7 +154,9 @@
       "cannot_connect": "Kon geen verbinding maken met Lovense of de API wees het verzoek af.",
       "invalid_host": "Voer een geldig IP-adres of geldige hostnaam in zonder een URL-pad.",
       "invalid_callback_url": "Voer een geldige HTTP- of HTTPS callback-URL in.",
-      "pairing_not_received": "Home Assistant heeft de koppelingscallback nog niet ontvangen. Scan de QR-code, wacht een paar seconden en probeer het opnieuw. Controleer of de callback-URL in het Lovense developer dashboard overeenkomt en bereikbaar is vanaf je telefoon."
+      "pairing_not_received": "Home Assistant heeft de koppelingscallback nog niet ontvangen. Scan de QR-code, wacht een paar seconden en probeer het opnieuw. Controleer of de callback-URL in het Lovense developer dashboard overeenkomt en bereikbaar is vanaf je telefoon.",
+      "invalid_auth": "Lovense heeft het ontwikkelaarstoken, de websitenaam of de gebruikers-ID geweigerd.",
+      "socket_pairing_not_received": "Lovense heeft nog geen verbonden app gemeld. Scan de QR-code, wacht een paar seconden en probeer het opnieuw."
     },
     "abort": {
       "already_configured": "Deze Lovense-verbinding is al geconfigureerd.",
@@ -135,6 +189,7 @@
     "connection_type": {
       "options": {
         "local": "Directe lokale verbinding (Game Mode)",
+        "socket": "Lovense Socket API (QR-koppeling, niet blootgesteld aan internet)",
         "standard": "Lovense Standard API (QR-koppeling)"
       }
     },
