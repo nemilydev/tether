@@ -1,0 +1,419 @@
+"""Socket API client, coordinator and config flow tests against a fake Lovense server."""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import patch
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.tether.const import (
+    CONF_CONNECTION_INFO,
+    CONF_CONNECTION_TYPE,
+    CONF_DEVELOPER_TOKEN,
+    CONF_PLATFORM,
+    CONF_SKIP_PAIRING_CHECK,
+    CONF_USER_ID,
+    CONF_USER_NAME,
+    CONNECTION_SOCKET,
+    DOMAIN,
+)
+from custom_components.tether.socket_api import (
+    EVENT_APP_ONLINE,
+    EVENT_DEVICE_INFO,
+    EVENT_SEND_COMMAND,
+    LovenseSocketAuthError,
+    LovenseSocketClient,
+    SocketEndpoint,
+    build_websocket_url,
+    decode_message,
+    encode_event,
+)
+from custom_components.tether.utils import parse_toy_functions, socket_toys
+
+from .conftest import USER_ID
+
+NAMESPACE = "/developer"
+SOCKET_DATA: dict[str, Any] = {
+    CONF_CONNECTION_TYPE: CONNECTION_SOCKET,
+    CONF_DEVELOPER_TOKEN: "dev-token",
+    CONF_PLATFORM: "My Site",
+    CONF_USER_ID: USER_ID,
+    CONF_USER_NAME: "Home Assistant",
+}
+TOY = {
+    "id": "nora1",
+    "name": "Nora",
+    "toyType": "nora",
+    "nickname": "My Nora",
+    "hVersion": "3",
+    "fVersion": 300,
+    "battery": 90,
+    "connected": True,
+}
+
+
+class FakeLovense:
+    """Speak just enough Socket.IO 2 to stand in for Lovense's socket server."""
+
+    def __init__(self) -> None:
+        self.ws: web.WebSocketResponse | None = None
+        self.query: dict[str, str] = {}
+        self.events: list[tuple[str, Any]] = []
+        self.joined = asyncio.Event()
+        self.server: TestServer | None = None
+
+    @property
+    def endpoint(self) -> SocketEndpoint:
+        assert self.server is not None
+        return SocketEndpoint(
+            url=f"http://127.0.0.1:{self.server.port}{NAMESPACE}?ntoken=abc", path="/sio"
+        )
+
+    async def handle(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self.ws = ws
+        self.query = dict(request.query)
+        await ws.send_str('0{"sid":"s1","upgrades":[],"pingInterval":25000,"pingTimeout":5000}')
+        await ws.send_str("40")
+        async for message in ws:
+            text = message.data
+            if text.startswith(f"40{NAMESPACE}"):
+                await ws.send_str(f"40{NAMESPACE},")
+                self.joined.set()
+            elif text == "2":
+                await ws.send_str("3")
+            elif text.startswith(f"42{NAMESPACE},"):
+                event, data = json.loads(text[len(f"42{NAMESPACE},") :])
+                self.events.append((event, data))
+                if event == "basicapi_get_qrcode_ts":
+                    await self.push(
+                        "basicapi_get_qrcode_tc",
+                        {
+                            "code": 0,
+                            "message": "Success",
+                            "data": {
+                                "qrcode": "raw",
+                                "qrcodeUrl": "https://example.com/qr.png",
+                                "ackId": data["ackId"],
+                            },
+                        },
+                    )
+        return ws
+
+    async def push(self, event: str, data: Any) -> None:
+        """Send an event the way Lovense does, with a JSON string payload."""
+        assert self.ws is not None
+        await self.ws.send_str(f"42{NAMESPACE}," + json.dumps([event, json.dumps(data)]))
+
+    async def wait_for_event(self, name: str) -> Any:
+        for _ in range(200):
+            for event, data in self.events:
+                if event == name:
+                    return data
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"{name} was not received")
+
+
+@pytest.fixture
+async def fake_lovense(socket_enabled: None) -> AsyncIterator[FakeLovense]:
+    fake = FakeLovense()
+    app = web.Application()
+    app.router.add_get("/sio/", fake.handle)
+    fake.server = TestServer(app, host="127.0.0.1")
+    await fake.server.start_server()
+    yield fake
+    await fake.server.close()
+
+
+def device_info(**overrides: Any) -> dict[str, Any]:
+    return {
+        "deviceCode": "abc",
+        "online": True,
+        "appVersion": "7.80.0",
+        "platform": "android",
+        "appType": "remote",
+        "toyList": [TOY],
+        **overrides,
+    }
+
+
+# Protocol helpers
+
+
+def test_websocket_url_keeps_namespace_query_and_path() -> None:
+    url, namespace, query = build_websocket_url(
+        SocketEndpoint(url="https://socket.example.com/developer?ntoken=abc", path="/sio")
+    )
+    assert url == "wss://socket.example.com/sio/?ntoken=abc&EIO=3&transport=websocket"
+    assert (namespace, query) == ("/developer", "ntoken=abc")
+
+
+def test_websocket_url_defaults() -> None:
+    url, namespace, _ = build_websocket_url(SocketEndpoint(url="socket.example.com", path=""))
+    assert url == "wss://socket.example.com/socket.io/?EIO=3&transport=websocket"
+    assert namespace == "/"
+
+
+def test_messages_round_trip() -> None:
+    frame = encode_event("/developer", "event", {"a": 1})
+    assert frame == '42/developer,["event",{"a":1}]'
+    assert decode_message(frame) == ("2", "/developer", ["event", {"a": 1}])
+    assert decode_message("40/developer?ntoken=abc,") == ("0", "/developer", None)
+    assert decode_message('4312["ack"]') == ("3", "/", ["ack"])
+
+
+def test_socket_toys_map_to_get_toys_shape() -> None:
+    toys = socket_toys([TOY, {"id": "t2", "connected": False}, "junk", {"name": "no id"}])
+    assert set(toys) == {"nora1", "t2"}
+    assert toys["nora1"]["nickName"] == "My Nora"
+    assert (toys["nora1"]["status"], toys["t2"]["status"]) == (1, 0)
+    assert socket_toys([TOY], online=False)["nora1"]["connected"] is False
+
+
+def test_toy_type_supplies_functions_only_when_none_are_reported() -> None:
+    assert parse_toy_functions({"toyType": "nora"}) == ["Vibrate", "Rotate"]
+    assert parse_toy_functions({"toyType": "Solace Pro"}) == ["Thrusting", "Stroke"]
+    assert parse_toy_functions({"toyType": "lush"}) == []
+    assert parse_toy_functions({"toyType": "nora", "fullFunctionNames": ["Vibrate"]}) == [
+        "Vibrate"
+    ]
+
+
+# Client
+
+
+async def test_client_pairs_receives_events_and_sends_commands(
+    fake_lovense: FakeLovense,
+) -> None:
+    received: list[tuple[str, Any]] = []
+    states: list[bool] = []
+
+    async def endpoint() -> SocketEndpoint:
+        return fake_lovense.endpoint
+
+    async with aiohttp.ClientSession() as session:
+        client = LovenseSocketClient(
+            session, endpoint, lambda event, data: received.append((event, data)), states.append
+        )
+        task = asyncio.create_task(client.async_run())
+        try:
+            assert await client.async_wait_connected(5)
+            assert fake_lovense.query["ntoken"] == "abc"
+            assert fake_lovense.query["EIO"] == "3"
+
+            qr = await client.async_request_qr(timeout=5)
+            assert qr["qrcodeUrl"] == "https://example.com/qr.png"
+
+            await fake_lovense.push(EVENT_DEVICE_INFO, device_info())
+            for _ in range(200):
+                if received:
+                    break
+                await asyncio.sleep(0.01)
+            assert received == [(EVENT_DEVICE_INFO, device_info())]
+
+            await client.async_send_command({"command": "Function", "action": "Vibrate:5"})
+            assert await fake_lovense.wait_for_event(EVENT_SEND_COMMAND) == {
+                "command": "Function",
+                "action": "Vibrate:5",
+            }
+        finally:
+            await client.async_close()
+            await asyncio.wait_for(task, 5)
+    assert states == [True, False]
+
+
+async def test_client_retries_after_refused_credentials() -> None:
+    calls = 0
+
+    async def endpoint() -> SocketEndpoint:
+        nonlocal calls
+        calls += 1
+        raise LovenseSocketAuthError("Invalid token")
+
+    async with aiohttp.ClientSession() as session:
+        client = LovenseSocketClient(session, endpoint, lambda *_: None)
+        task = asyncio.create_task(client.async_run())
+        await asyncio.sleep(0.05)
+        assert calls == 1
+        assert client.last_error == "Invalid token"
+        assert not client.connected
+        await client.async_close()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+# Config entry
+
+
+async def test_socket_entry_creates_toys_and_sends_commands_through_lovense(
+    hass: HomeAssistant, fake_lovense: FakeLovense
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN, title=f"Tether ({USER_ID})", unique_id=USER_ID, data=SOCKET_DATA
+    )
+    entry.add_to_hass(hass)
+
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        assert kwargs["platform"] == "My Site"
+        return fake_lovense.endpoint
+
+    with patch("custom_components.tether.coordinator.async_get_socket_endpoint", endpoint):
+        setup = hass.async_create_task(hass.config_entries.async_setup(entry.entry_id))
+        await asyncio.wait_for(fake_lovense.joined.wait(), 5)
+        await fake_lovense.push(EVENT_DEVICE_INFO, device_info())
+        assert await setup
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.LOADED
+
+        registry = er.async_get(hass)
+        light = registry.async_get_entity_id("light", DOMAIN, f"{entry.entry_id}_nora1_vibration")
+        rotate = registry.async_get_entity_id("number", DOMAIN, f"{entry.entry_id}_nora1_rotate")
+        connectivity = registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{entry.entry_id}_nora1_connectivity"
+        )
+        assert light and rotate and connectivity
+        assert hass.states.get(connectivity).state == "on"
+
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": light, "brightness_pct": 50}, blocking=True
+        )
+        command = await fake_lovense.wait_for_event(EVENT_SEND_COMMAND)
+        assert command["command"] == "Function"
+        assert command["toy"] == "nora1"
+        assert command["action"].startswith("Vibrate:")
+
+        await fake_lovense.push(EVENT_APP_ONLINE, {"online": False})
+        for _ in range(200):
+            await hass.async_block_till_done()
+            if hass.states.get(connectivity).state == "off":
+                break
+            await asyncio.sleep(0.01)
+        assert hass.states.get(connectivity).state == "off"
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_socket_entry_skips_unreachable_lan_address(
+    hass: HomeAssistant, fake_lovense: FakeLovense
+) -> None:
+    """A LAN address that failed is skipped while the socket is up."""
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=USER_ID, data=SOCKET_DATA)
+    entry.add_to_hass(hass)
+
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        return fake_lovense.endpoint
+
+    with patch("custom_components.tether.coordinator.async_get_socket_endpoint", endpoint):
+        setup = hass.async_create_task(hass.config_entries.async_setup(entry.entry_id))
+        await asyncio.wait_for(fake_lovense.joined.wait(), 5)
+        await fake_lovense.push(EVENT_DEVICE_INFO, device_info())
+        assert await setup
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        coordinator.update_socket_device_info(
+            device_info(domain="192-0-2-44.lovense.club", httpsPort=30010)
+        )
+        assert coordinator._local_candidates()
+        coordinator._note_local_unreachable()
+        assert coordinator._local_candidates() == []
+        # An address outside lovense.club is never used.
+        coordinator.update_socket_device_info(device_info(domain="evil.example.com"))
+        assert coordinator.device_info["domain"] == "192-0-2-44.lovense.club"
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+# Config flow
+
+
+SOCKET_INPUT = {
+    CONF_DEVELOPER_TOKEN: "dev-token",
+    CONF_PLATFORM: " My Site ",
+    CONF_USER_ID: f" {USER_ID} ",
+    CONF_USER_NAME: "Home Assistant",
+}
+
+
+async def _start_socket_flow(hass: HomeAssistant) -> dict[str, Any]:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CONNECTION_TYPE: CONNECTION_SOCKET}
+    )
+
+
+async def test_socket_flow_pairs_with_qr_code(
+    hass: HomeAssistant, fake_lovense: FakeLovense
+) -> None:
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        assert kwargs["platform"] == "My Site"
+        assert kwargs["user_id"] == USER_ID
+        return fake_lovense.endpoint
+
+    with patch("custom_components.tether.config_flow.async_get_socket_endpoint", endpoint):
+        result = await _start_socket_flow(hass)
+        assert result["step_id"] == "socket"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], SOCKET_INPUT)
+        assert result["step_id"] == "socket_pair"
+        assert "https://example.com/qr.png" in result["description_placeholders"]["qr_code"]
+
+        # Submitting before the app scans the code asks to try again.
+        with patch("custom_components.tether.config_flow.PAIRING_WAIT_TIMEOUT", 0.05):
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["errors"] == {"base": "socket_pairing_not_received"}
+
+        await fake_lovense.push(
+            EVENT_DEVICE_INFO,
+            {"code": 0, "data": device_info(domain="192-0-2-44.lovense.club", httpsPort=30010)},
+        )
+        with patch("custom_components.tether.async_setup_entry", return_value=True):
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+            await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_USER_ID] == USER_ID
+    assert result["data"][CONF_PLATFORM] == "My Site"
+    assert result["data"][CONF_CONNECTION_INFO]["domain"] == "192-0-2-44.lovense.club"
+
+
+async def test_socket_flow_can_skip_waiting_for_the_app(
+    hass: HomeAssistant, fake_lovense: FakeLovense
+) -> None:
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        return fake_lovense.endpoint
+
+    with patch("custom_components.tether.config_flow.async_get_socket_endpoint", endpoint):
+        result = await _start_socket_flow(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], SOCKET_INPUT)
+        with patch("custom_components.tether.async_setup_entry", return_value=True):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_SKIP_PAIRING_CHECK: True}
+            )
+            await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_CONNECTION_INFO not in result["data"]
+
+
+async def test_socket_flow_reports_refused_credentials(hass: HomeAssistant) -> None:
+    async def endpoint(*args: Any, **kwargs: Any) -> SocketEndpoint:
+        raise LovenseSocketAuthError("Invalid token")
+
+    with patch("custom_components.tether.config_flow.async_get_socket_endpoint", endpoint):
+        result = await _start_socket_flow(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], SOCKET_INPUT)
+    assert result["step_id"] == "socket"
+    assert result["errors"] == {"base": "invalid_auth"}

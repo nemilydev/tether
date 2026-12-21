@@ -10,6 +10,7 @@ from .const import (
     CONF_CALLBACK_URL,
     CONF_DEVELOPER_TOKEN,
     CONF_LOCAL_HOST,
+    CONF_PLATFORM,
     CONF_USER_ID,
     CONF_USER_NAME,
     CONF_UTOKEN,
@@ -25,6 +26,7 @@ TO_REDACT = {
     # Account identity
     CONF_USER_ID,
     CONF_USER_NAME,
+    CONF_PLATFORM,
     "uid",
     "uname",
     # Network location
@@ -37,6 +39,8 @@ TO_REDACT = {
     "id",
     "mac",
     "nickName",
+    "nickname",
+    "deviceCode",
     "deviceId",
 }
 

@@ -36,6 +36,7 @@ from .const import (
     CONF_DEVELOPER_TOKEN,
     CONF_LOCAL_HOST,
     CONF_LOCAL_PORT,
+    CONF_PLATFORM,
     CONF_POLL_INTERVAL,
     CONF_SKIP_PAIRING_CHECK,
     CONF_STROKE_CONTROL_TYPE,
@@ -45,6 +46,7 @@ from .const import (
     CONF_UTOKEN,
     CONF_VERIFY_SSL,
     CONNECTION_LOCAL,
+    CONNECTION_SOCKET,
     CONNECTION_STANDARD,
     DEFAULT_LOCAL_PORT,
     DOMAIN,
@@ -58,11 +60,21 @@ from .const import (
     X_PLATFORM,
 )
 from .coordinator import connection_store
+from .socket_api import (
+    EVENT_DEVICE_INFO,
+    LovenseSocketAuthError,
+    LovenseSocketClient,
+    LovenseSocketError,
+    SocketEndpoint,
+    async_get_socket_endpoint,
+)
 from .utils import (
+    connection_info_from_callback,
     extract_pairing_code,
     extract_qr_image_url,
     qr_markdown,
     stroke_control_type,
+    valid_connection_fields,
 )
 from .views import async_setup_views
 
@@ -71,7 +83,7 @@ _HOST_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
 
 _CONNECTION_SELECTOR = SelectSelector(
     SelectSelectorConfig(
-        options=[CONNECTION_LOCAL, CONNECTION_STANDARD],
+        options=[CONNECTION_LOCAL, CONNECTION_SOCKET, CONNECTION_STANDARD],
         mode=SelectSelectorMode.LIST,
         translation_key=CONF_CONNECTION_TYPE,
     )
@@ -153,6 +165,21 @@ def _standard_schema(defaults: dict[str, Any]) -> vol.Schema:
     )
 
 
+def _socket_schema(defaults: dict[str, Any]) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_DEVELOPER_TOKEN, default=defaults.get(CONF_DEVELOPER_TOKEN, "")
+            ): str,
+            vol.Required(CONF_PLATFORM, default=defaults.get(CONF_PLATFORM, "")): str,
+            vol.Required(CONF_USER_ID, default=defaults.get(CONF_USER_ID, "")): str,
+            vol.Required(
+                CONF_USER_NAME, default=defaults.get(CONF_USER_NAME, "Home Assistant")
+            ): str,
+        }
+    )
+
+
 class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
     """Configure either a direct LAN connection or the Standard API."""
 
@@ -161,6 +188,12 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._entry_data: dict[str, Any] = {}
         self._pairing_qr: dict[str, Any] = {}
+        # Socket API pairing: the connection that shows the QR code, and the
+        # first device info Lovense pushes once the app has scanned it.
+        self._socket_client: LovenseSocketClient | None = None
+        self._socket_task: asyncio.Task[None] | None = None
+        self._socket_info: dict[str, Any] | None = None
+        self._socket_info_event = asyncio.Event()
 
     @staticmethod
     @callback
@@ -175,6 +208,8 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             if user_input[CONF_CONNECTION_TYPE] == CONNECTION_LOCAL:
                 return await self.async_step_local()
+            if user_input[CONF_CONNECTION_TYPE] == CONNECTION_SOCKET:
+                return await self.async_step_socket()
             return await self.async_step_standard()
         return self.async_show_form(
             step_id="user",
@@ -213,6 +248,43 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="standard", data_schema=_standard_schema(user_input or {}), errors=errors
         )
 
+    async def async_step_socket(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            await self.async_set_unique_id(user_input[CONF_USER_ID].strip())
+            self._abort_if_unique_id_configured()
+            data, errors = await self._async_prepare_socket(user_input)
+            if data is not None:
+                return await self.async_step_socket_pair()
+        return self.async_show_form(
+            step_id="socket", data_schema=_socket_schema(user_input or {}), errors=errors
+        )
+
+    async def async_step_socket_pair(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            skip = bool(user_input.get(CONF_SKIP_PAIRING_CHECK))
+            connection_info = await self._async_wait_for_socket_pairing(wait=not skip)
+            if connection_info is not None or skip:
+                data = dict(self._entry_data)
+                if connection_info:
+                    data[CONF_CONNECTION_INFO] = connection_info
+                self._stop_socket()
+                return self.async_create_entry(
+                    title=f"Tether ({data[CONF_USER_ID]})", data=data
+                )
+            errors["base"] = "socket_pairing_not_received"
+        return self.async_show_form(
+            step_id="socket_pair",
+            data_schema=_PAIR_SCHEMA,
+            errors=errors,
+            description_placeholders=self._pair_placeholders(),
+        )
+
     async def async_step_pair(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -244,6 +316,8 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             if user_input[CONF_CONNECTION_TYPE] == CONNECTION_LOCAL:
                 return await self.async_step_reconfigure_local()
+            if user_input[CONF_CONNECTION_TYPE] == CONNECTION_SOCKET:
+                return await self.async_step_reconfigure_socket()
             return await self.async_step_reconfigure_standard()
         return self.async_show_form(
             step_id="reconfigure",
@@ -342,6 +416,54 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=self._pair_placeholders(),
         )
 
+    async def async_step_reconfigure_socket(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if self._unique_id_taken(user_input[CONF_USER_ID].strip()):
+                errors["base"] = "already_configured"
+            else:
+                data, errors = await self._async_prepare_socket(user_input)
+                if data is not None:
+                    return await self.async_step_reconfigure_socket_pair()
+        return self.async_show_form(
+            step_id="reconfigure_socket",
+            data_schema=_socket_schema(user_input or dict(entry.data)),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure_socket_pair(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            skip = bool(user_input.get(CONF_SKIP_PAIRING_CHECK))
+            connection_info = await self._async_wait_for_socket_pairing(wait=not skip)
+            if connection_info is not None or skip:
+                store = connection_store(self.hass, entry.entry_id)
+                if connection_info:
+                    await store.async_save(connection_info)
+                else:
+                    # The stored address belongs to the previous pairing.
+                    await store.async_remove()
+                self._stop_socket()
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=self._entry_data[CONF_USER_ID],
+                    title=f"Tether ({self._entry_data[CONF_USER_ID]})",
+                    data=self._entry_data,
+                )
+            errors["base"] = "socket_pairing_not_received"
+        return self.async_show_form(
+            step_id="reconfigure_socket_pair",
+            data_schema=_PAIR_SCHEMA,
+            errors=errors,
+            description_placeholders=self._pair_placeholders(),
+        )
+
     # Shared helpers
 
     def _unique_id_taken(self, unique_id: str) -> bool:
@@ -390,6 +512,96 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
         self._entry_data = data
         self._register_pending_pairing()
         return data, {}
+
+    async def _async_prepare_socket(
+        self, user_input: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, dict[str, str]]:
+        """Connect to the Socket API and request a pairing QR code."""
+        data = {
+            CONF_CONNECTION_TYPE: CONNECTION_SOCKET,
+            **user_input,
+            CONF_USER_ID: user_input[CONF_USER_ID].strip(),
+            CONF_PLATFORM: user_input[CONF_PLATFORM].strip(),
+        }
+        self._stop_socket()
+        session = async_get_clientsession(self.hass)
+
+        async def endpoint() -> SocketEndpoint:
+            return await async_get_socket_endpoint(
+                session,
+                developer_token=data[CONF_DEVELOPER_TOKEN],
+                user_id=data[CONF_USER_ID],
+                user_name=data[CONF_USER_NAME],
+                platform=data[CONF_PLATFORM],
+            )
+
+        try:
+            first_endpoint = await endpoint()
+        except LovenseSocketAuthError as err:
+            _LOGGER.warning("Lovense refused the Socket API credentials: %s", err)
+            return None, {"base": "invalid_auth"}
+        except (aiohttp.ClientError, TimeoutError, LovenseSocketError) as err:
+            _LOGGER.warning("Unable to reach the Lovense Socket API: %s", err)
+            return None, {"base": "cannot_connect"}
+
+        endpoints = [first_endpoint]
+
+        async def next_endpoint() -> SocketEndpoint:
+            # Use the endpoint just checked, then fresh ones on reconnects.
+            return endpoints.pop() if endpoints else await endpoint()
+
+        self._socket_info = None
+        self._socket_info_event = asyncio.Event()
+        client = LovenseSocketClient(session, next_endpoint, self._handle_socket_event)
+        self._socket_client = client
+        self._socket_task = self.hass.async_create_background_task(
+            client.async_run(), f"{DOMAIN} socket pairing"
+        )
+        try:
+            if not await client.async_wait_connected(REQUEST_TIMEOUT):
+                raise LovenseSocketError(client.last_error or "connection timed out")
+            self._pairing_qr = await client.async_request_qr()
+            if not extract_qr_image_url(self._pairing_qr):
+                raise LovenseSocketError("Lovense returned no displayable QR code")
+        except (TimeoutError, LovenseSocketError) as err:
+            _LOGGER.warning("Unable to get a Lovense pairing QR code over the socket: %s", err)
+            self._stop_socket()
+            return None, {"base": "cannot_connect"}
+        self._entry_data = data
+        return data, {}
+
+    @callback
+    def _handle_socket_event(self, event: str, payload: Any) -> None:
+        """Remember the device info Lovense pushes once the QR code is scanned."""
+        if event != EVENT_DEVICE_INFO or not isinstance(payload, dict):
+            return
+        if isinstance(payload.get("data"), dict) and ("code" in payload or "message" in payload):
+            payload = payload["data"]
+        if not valid_connection_fields(payload):
+            return
+        self._socket_info = payload
+        self._socket_info_event.set()
+
+    async def _async_wait_for_socket_pairing(
+        self, wait: bool = True
+    ) -> dict[str, Any] | None:
+        """Return the paired app's address, waiting briefly for its device info."""
+        if not self._socket_info_event.is_set():
+            if not wait:
+                return None
+            try:
+                await asyncio.wait_for(self._socket_info_event.wait(), PAIRING_WAIT_TIMEOUT)
+            except TimeoutError:
+                return None
+        return connection_info_from_callback(self._socket_info or {})
+
+    @callback
+    def _stop_socket(self) -> None:
+        """Close the pairing connection; the entry opens its own."""
+        if self._socket_task is not None and not self._socket_task.done():
+            self._socket_task.cancel()
+        self._socket_task = None
+        self._socket_client = None
 
     def _pair_placeholders(self) -> dict[str, str]:
         """Show the Lovense QR image inline, plus the code PC Remote asks for."""
@@ -442,6 +654,7 @@ class TetherConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_remove(self) -> None:
         """Stop accepting pairing callbacks once this flow finishes or is aborted."""
+        self._stop_socket()
         if self._pending_pairing() is not None:
             self.hass.data[DOMAIN][PENDING_PAIRINGS].pop(self._entry_data[CONF_USER_ID])
 

@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import time
 from collections.abc import Coroutine
 from datetime import timedelta
 from typing import Any
@@ -31,17 +32,29 @@ from .const import (
     CONF_DEVELOPER_TOKEN,
     CONF_LOCAL_HOST,
     CONF_LOCAL_PORT,
+    CONF_PLATFORM,
     CONF_POLL_INTERVAL,
     CONF_USER_ID,
     CONF_USER_NAME,
     CONF_USE_HTTPS,
     CONF_VERIFY_SSL,
     CONNECTION_LOCAL,
+    CONNECTION_SOCKET,
     DOMAIN,
+    LOCAL_RETRY_INTERVAL,
     REQUEST_TIMEOUT,
     SCAN_INTERVAL,
+    SOCKET_STARTUP_WAIT,
     STORAGE_VERSION,
     X_PLATFORM,
+)
+from .socket_api import (
+    EVENT_APP_ONLINE,
+    EVENT_APP_STATUS,
+    EVENT_DEVICE_INFO,
+    LovenseSocketClient,
+    LovenseSocketError,
+    async_get_socket_endpoint,
 )
 from .utils import (
     ACTUATOR_ACTIONS,
@@ -51,6 +64,8 @@ from .utils import (
     merge_callback_toys,
     next_actuator_state,
     normalize_toys,
+    socket_toys,
+    valid_connection_fields,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -166,6 +181,11 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._store = connection_store(hass, entry.entry_id)
         # Device registry ID of the Lovense Remote hub, set during entry setup.
         self.hub_device_id: str | None = None
+        # Socket API entries: the open connection to Lovense, the first device
+        # info it delivers, and when to try the LAN address again after it failed.
+        self.socket_client: LovenseSocketClient | None = None
+        self._socket_device_info = asyncio.Event()
+        self._local_retry_at = 0.0
         if self.connection_type == CONNECTION_LOCAL:
             self.device_info = {
                 "host": config[CONF_LOCAL_HOST],
@@ -188,7 +208,11 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch current toys, using the configured connection mode."""
         try:
-            if not self.device_info and not self.cloud_available:
+            if not self.device_info and not self.remote_available:
+                if self.connection_type == CONNECTION_SOCKET:
+                    raise LovenseConnectionUnavailable(
+                        "Waiting for the Lovense Socket API connection"
+                    )
                 return {"status": "awaiting_pairing", "toys": self.toy_data}
             revision = self._toy_revision
             try:
@@ -212,18 +236,37 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def cloud_available(self) -> bool:
         """Return whether commands and toy reads can go through the cloud API."""
         return bool(
-            self.connection_type != CONNECTION_LOCAL
+            self.connection_type not in (CONNECTION_LOCAL, CONNECTION_SOCKET)
             and self.developer_token
             and self.user_id
         )
 
+    @property
+    def socket_connected(self) -> bool:
+        """Return whether the Socket API connection to Lovense is up."""
+        return self.socket_client is not None and self.socket_client.connected
+
+    @property
+    def remote_available(self) -> bool:
+        """Return whether commands can go through Lovense's servers."""
+        return self.cloud_available or self.socket_connected
+
     async def _async_fetch_toys(self) -> dict[str, dict[str, Any]]:
-        """Read toys locally, falling back to the cloud API for Standard entries."""
+        """Read toys locally, falling back to the cloud API for Standard entries.
+
+        Socket API entries fall back to the toy list Lovense last pushed.
+        """
         try:
             return await self._get_toys_local()
         except (aiohttp.ClientError, TimeoutError, UpdateFailed) as local_error:
             if self.connection_type == CONNECTION_LOCAL:
                 raise
+            if self.connection_type == CONNECTION_SOCKET:
+                if self.socket_connected:
+                    return dict(self.toy_data)
+                raise LovenseConnectionUnavailable(
+                    "Lovense Remote and the Lovense Socket API are unavailable"
+                ) from local_error
             _LOGGER.debug("Local Lovense API unavailable; trying cloud API")
             try:
                 return await self._get_toys_server()
@@ -253,6 +296,8 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_shutdown(self) -> None:
         """Stop callback reconciliation along with scheduled polling."""
+        if self.socket_client is not None:
+            await self.socket_client.async_close()
         self._reconcile_requested = False
         if self._reconcile_task is not None:
             self._reconcile_task.cancel()
@@ -266,6 +311,9 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _local_candidates(self) -> list[tuple[str, bool | None]]:
         """Build ordered local endpoint candidates, including the LAN DNS fallback."""
+        if self.connection_type == CONNECTION_SOCKET and time.monotonic() < self._local_retry_at:
+            # Not on Lovense Remote's network a moment ago; use the socket.
+            return []
         info = self.device_info
         if "host" in info:
             host = str(info["host"]).strip().strip("[]")
@@ -360,11 +408,10 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise
             except (aiohttp.ClientError, TimeoutError, UpdateFailed, ValueError) as err:
                 errors.append(err)
-        error_type = (
-            LovenseConnectionUnavailable
-            if all(_is_connection_unavailable(error) for error in errors)
-            else UpdateFailed
-        )
+        unreachable = all(_is_connection_unavailable(error) for error in errors)
+        if unreachable:
+            self._note_local_unreachable()
+        error_type = LovenseConnectionUnavailable if unreachable else UpdateFailed
         raise error_type(
             "All local Lovense endpoints failed: "
             + "; ".join(str(error) for error in errors)
@@ -376,6 +423,11 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed("Cloud API credentials are not configured")
         result = await self._post_cloud({"command": "GetToys"})
         return normalize_toys(result.get("data", {}))
+
+    def _note_local_unreachable(self) -> None:
+        """Skip the LAN address of a Socket API entry for a while after it failed."""
+        if self.connection_type == CONNECTION_SOCKET and self.socket_connected:
+            self._local_retry_at = time.monotonic() + LOCAL_RETRY_INTERVAL
 
     def _command_lock(self, toy_id: str | None) -> asyncio.Lock:
         return self._command_locks.setdefault(toy_id, asyncio.Lock())
@@ -466,7 +518,8 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> dict[str, Any]:
         """Deliver one command payload through the first transport that answers."""
         cloud_available = self.cloud_available
-        if not self.device_info and not cloud_available:
+        remote_available = self.remote_available
+        if not self.device_info and not remote_available:
             raise UpdateFailed("No Lovense device connection is available")
         errors: list[Exception] = []
         try:
@@ -474,13 +527,23 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 try:
                     return await self._post_command(url, payload, ssl)
                 except LovenseCommandError as err:
-                    if str(err.code) in _CLOUD_FALLBACK_CODES and cloud_available:
+                    if str(err.code) in _CLOUD_FALLBACK_CODES and remote_available:
                         continue
                     raise
                 except (aiohttp.ClientError, TimeoutError, UpdateFailed) as err:
                     errors.append(err)
+            if errors and all(_is_connection_unavailable(error) for error in errors):
+                self._note_local_unreachable()
             if cloud_available:
                 return await self._post_cloud(payload)
+            if self.socket_client is not None and self.socket_connected:
+                try:
+                    await self.socket_client.async_send_command(payload)
+                except LovenseSocketError as err:
+                    errors.append(err)
+                else:
+                    # Lovense relays the command without reporting the result.
+                    return {"code": 200}
         except LovenseCommandError as err:
             if str(err.code) == "402" and toy_id:
                 self._mark_toy_disconnected(toy_id)
@@ -488,6 +551,93 @@ class LovenseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         raise UpdateFailed(
             "No Lovense command endpoint responded: "
             + "; ".join(str(error) for error in errors)
+        )
+
+    async def async_start_socket(self) -> None:
+        """Open the Socket API connection and wait briefly for the first device info.
+
+        The connection runs as a background task of the entry, reconnecting
+        until the entry is unloaded.
+        """
+        if self.connection_type != CONNECTION_SOCKET:
+            return
+        session = self.session
+        config = self.config
+
+        async def endpoint() -> Any:
+            return await async_get_socket_endpoint(
+                session,
+                developer_token=self.developer_token,
+                user_id=self.user_id,
+                user_name=self.user_name,
+                platform=str(config.get(CONF_PLATFORM, "")),
+            )
+
+        self.socket_client = LovenseSocketClient(
+            session, endpoint, self._handle_socket_event, self._handle_socket_connection
+        )
+        self.config_entry.async_create_background_task(
+            self.hass, self.socket_client.async_run(), f"{DOMAIN} socket {self.user_id}"
+        )
+        try:
+            await asyncio.wait_for(self._socket_device_info.wait(), SOCKET_STARTUP_WAIT)
+        except TimeoutError:
+            _LOGGER.debug("No Lovense device info yet; continuing setup")
+
+    @callback
+    def _handle_socket_connection(self, connected: bool) -> None:
+        if connected and self.config_entry.state is ConfigEntryState.LOADED:
+            # Reconnected: the LAN may be reachable again and the toys may have changed.
+            self.config_entry.async_create_task(
+                self.hass, self.async_request_refresh(), f"{DOMAIN} socket refresh"
+            )
+        elif not connected:
+            # The LAN address may work again by the time the socket is back.
+            self._local_retry_at = 0.0
+        self.async_update_listeners()
+
+    @callback
+    def _handle_socket_event(self, event: str, payload: Any) -> None:
+        """Apply a device or app update pushed over the Socket API."""
+        if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            # Accept the payload with or without a response envelope.
+            if "code" in payload or "message" in payload:
+                payload = payload["data"]
+        if event == EVENT_DEVICE_INFO and isinstance(payload, dict):
+            self.update_socket_device_info(payload)
+        elif event == EVENT_APP_ONLINE and isinstance(payload, dict):
+            if payload.get("online") in (False, 0, "0", "false"):
+                self._mark_all_toys_disconnected()
+        elif event == EVENT_APP_STATUS:
+            _LOGGER.debug("Lovense app status changed")
+
+    @callback
+    def update_socket_device_info(self, info: dict[str, Any]) -> None:
+        """Apply a Socket API device info update: the app's address and its toys."""
+        if not valid_connection_fields(info):
+            _LOGGER.warning("Ignoring Lovense device info with an invalid address")
+            return
+        connection = connection_info_from_callback(info)
+        if connection.get("domain") and connection != self.device_info:
+            self.device_info = connection
+            self._local_retry_at = 0.0
+            self._store.async_delay_save(lambda: connection, 1)
+        online = info.get("online") not in (False, 0, "0", "false")
+        if "toyList" in info:
+            self._publish_toys(
+                merge_callback_toys(self.toy_data, socket_toys(info["toyList"], online=online))
+            )
+        elif not online:
+            self._mark_all_toys_disconnected()
+        self._socket_device_info.set()
+
+    @callback
+    def _mark_all_toys_disconnected(self) -> None:
+        self._publish_toys(
+            {
+                toy_id: {**toy, "status": 0, "connected": False}
+                for toy_id, toy in self.toy_data.items()
+            }
         )
 
     @callback
