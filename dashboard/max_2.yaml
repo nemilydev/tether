@@ -1,0 +1,50 @@
+# Tether card for the Max 2.
+# Paste into a dashboard: Edit dashboard > Add card > Manual.
+# These entity IDs come from one real installation. Yours will differ:
+# look them up in Developer Tools > States and replace every one.
+type: vertical-stack
+cards:
+  - type: heading
+    heading: Max 2
+    heading_style: title
+    icon: mdi:vibrate
+    badges:
+      - type: entity
+        entity: binary_sensor.max_2_connectivity
+      - type: entity
+        entity: sensor.max_2_battery
+  - type: button
+    entity: button.max_2_stop
+    name: Stop
+    icon: mdi:stop-circle
+    color: red
+    icon_height: 64px
+    show_state: false
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target:
+        entity_id: button.max_2_stop
+  - type: tile
+    entity: light.max_2_vibration
+    name: Vibration
+  - type: tile
+    entity: number.max_2_vibrate
+    name: Vibration level
+    features:
+      - type: numeric-input
+        style: slider
+  - type: tile
+    entity: light.max_2_pump
+    name: Pump
+  - type: tile
+    entity: number.max_2_pump_level
+    name: Pump level
+    features:
+      - type: numeric-input
+        style: slider
+  - type: tile
+    entity: select.max_2_preset
+    name: Preset
+    features:
+      - type: select-options

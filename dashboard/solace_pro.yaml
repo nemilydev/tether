@@ -1,0 +1,47 @@
+# Tether card for the Solace Pro.
+# Paste into a dashboard: Edit dashboard > Add card > Manual.
+# These entity IDs come from one real installation. Yours will differ:
+# look them up in Developer Tools > States and replace every one.
+type: vertical-stack
+cards:
+  - type: heading
+    heading: Solace Pro
+    heading_style: title
+    icon: mdi:swap-vertical
+    badges:
+      - type: entity
+        entity: binary_sensor.solace_pro_connectivity_2
+      - type: entity
+        entity: sensor.solace_pro_battery_2
+  - type: button
+    entity: button.solace_pro_stop_2
+    name: Stop
+    icon: mdi:stop-circle
+    color: red
+    icon_height: 64px
+    show_state: false
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target:
+        entity_id: button.solace_pro_stop_2
+  - type: tile
+    entity: light.solace_pro_stroke
+    name: Thrusting
+  - type: tile
+    entity: number.solace_pro_thrusting_2
+    name: Thrusting speed
+    features:
+      - type: numeric-input
+        style: slider
+  - type: tile
+    entity: number.solace_pro_position_2
+    name: Position
+    features:
+      - type: numeric-input
+        style: slider
+  - type: tile
+    entity: select.solace_pro_preset_2
+    name: Preset
+    features:
+      - type: select-options
