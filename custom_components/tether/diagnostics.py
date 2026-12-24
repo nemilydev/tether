@@ -14,6 +14,7 @@ from .const import (
     CONF_USER_ID,
     CONF_USER_NAME,
     CONF_UTOKEN,
+    CONNECTION_SOCKET,
 )
 from .coordinator import TetherConfigEntry
 
@@ -65,6 +66,16 @@ async def async_get_config_entry_diagnostics(
         for toy_id in aliases
         if toy_id in coordinator.toy_settings or toy_id in coordinator.toy_presets
     }
+    socket_state = (
+        {
+            "socket": {
+                "connected": coordinator.socket_connected,
+                "app_linked": coordinator.app_linked,
+            }
+        }
+        if coordinator.connection_type == CONNECTION_SOCKET
+        else {}
+    )
     return async_redact_data(
         {
             "entry": {
@@ -73,6 +84,7 @@ async def async_get_config_entry_diagnostics(
                 "options": dict(entry.options),
             },
             "connection": dict(coordinator.device_info),
+            **socket_state,
             "coordinator": {
                 "status": (coordinator.data or {}).get("status"),
                 "last_update_success": coordinator.last_update_success,
