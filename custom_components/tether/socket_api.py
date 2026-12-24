@@ -37,7 +37,10 @@ EVENT_APP_ONLINE = "basicapi_update_app_online_tc"
 REQUEST_TIMEOUT = 10  # seconds
 _DEFAULT_PATH = "/socket.io"
 _RECONNECT_DELAYS = (1, 2, 5, 10, 30, 60)  # seconds
-_AUTH_RETRY_DELAY = 300  # seconds; credentials rarely fix themselves sooner
+# Seconds; the first refusal may be a hiccup, but credentials rarely fix themselves.
+_AUTH_RETRY_DELAYS = (30, 300)
+# A connection that lasted this many seconds worked, so backoff starts afresh.
+_STABLE_CONNECTION = 60
 
 # Engine.IO 3 packet types (first character of every frame)
 _EIO_OPEN = "0"
@@ -66,6 +69,15 @@ class SocketEndpoint:
 
     url: str
     path: str
+
+
+def _describe_error(err: Exception) -> str:
+    """Describe an error without the socket URL, whose query holds an access token."""
+    if isinstance(err, aiohttp.ClientResponseError):
+        return f"HTTP {err.status}"
+    if isinstance(err, aiohttp.InvalidURL):
+        return "invalid URL"
+    return str(err) or type(err).__name__
 
 
 async def _post_api(
@@ -207,6 +219,7 @@ class LovenseSocketClient:
         self._namespace = "/"
         self._connected = asyncio.Event()
         self._closing = False
+        self._connected_at: float | None = None
         self._qr_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.last_error: str | None = None
 
@@ -225,29 +238,40 @@ class LovenseSocketClient:
     async def async_run(self) -> None:
         """Connect and keep reconnecting with backoff until ``async_close``."""
         attempt = 0
+        refusals = 0
         while not self._closing:
+            refused = False
+            error = "connection closed"
+            self._connected_at = None
             try:
                 endpoint = await self._endpoint_factory()
                 await self._async_run_connection(endpoint)
-                attempt = 0  # the connection worked; start backing off afresh
-                delay: float = _RECONNECT_DELAYS[0]
             except LovenseSocketAuthError as err:
-                self.last_error = str(err)
+                refused = True
+                error = str(err)
                 _LOGGER.warning("Lovense Socket API refused the credentials: %s", err)
-                delay = _AUTH_RETRY_DELAY
-            except (aiohttp.ClientError, TimeoutError, LovenseSocketError) as err:
-                self.last_error = str(err) or type(err).__name__
-                delay = _RECONNECT_DELAYS[min(attempt, len(_RECONNECT_DELAYS) - 1)]
-                attempt += 1
-                _LOGGER.debug(
-                    "Lovense Socket API connection failed (%s); retrying in %s s",
-                    self.last_error,
-                    delay,
-                )
+            except (OSError, aiohttp.ClientError, LovenseSocketError) as err:
+                error = _describe_error(err)
+            except Exception as err:  # nothing else restarts this task, so keep going
+                error = type(err).__name__
+                _LOGGER.exception("Unexpected Lovense Socket API error")
             finally:
                 self._set_connected(False)
-            if not self._closing:
-                await asyncio.sleep(delay)
+            if self._closing:
+                return
+            self.last_error = error
+            if self._connected_at is not None:
+                refusals = 0
+                if time.monotonic() - self._connected_at >= _STABLE_CONNECTION:
+                    attempt = 0
+            if refused:
+                delay = _AUTH_RETRY_DELAYS[min(refusals, len(_AUTH_RETRY_DELAYS) - 1)]
+                refusals += 1
+            else:
+                delay = _RECONNECT_DELAYS[min(attempt, len(_RECONNECT_DELAYS) - 1)]
+                attempt += 1
+            _LOGGER.debug("Lovense Socket API is down (%s); retrying in %s s", error, delay)
+            await asyncio.sleep(delay)
 
     async def async_close(self) -> None:
         """Close the connection and stop reconnecting."""
@@ -286,6 +310,7 @@ class LovenseSocketClient:
             return
         if connected:
             self._connected.set()
+            self._connected_at = time.monotonic()
             self.last_error = None
         else:
             self._connected.clear()
@@ -299,17 +324,19 @@ class LovenseSocketClient:
         """Run one connection until it closes; raises on failures."""
         url, namespace, query = build_websocket_url(endpoint)
         self._namespace = namespace
-        async with self._session.ws_connect(
-            url, timeout=aiohttp.ClientWSTimeout(ws_close=REQUEST_TIMEOUT), autoping=True
-        ) as ws:
-            self._ws = ws
-            try:
-                ping_interval, ping_timeout = await self._async_open(ws, namespace, query)
-                self._set_connected(True)
-                _LOGGER.debug("Connected to the Lovense Socket API")
-                await self._async_receive(ws, ping_interval, ping_timeout)
-            finally:
-                self._ws = None
+        async with asyncio.timeout(REQUEST_TIMEOUT):
+            ws = await self._session.ws_connect(
+                url, timeout=aiohttp.ClientWSTimeout(ws_close=REQUEST_TIMEOUT), autoping=True
+            )
+        self._ws = ws
+        try:
+            ping_interval, ping_timeout = await self._async_open(ws, namespace, query)
+            self._set_connected(True)
+            _LOGGER.debug("Connected to the Lovense Socket API")
+            await self._async_receive(ws, ping_interval, ping_timeout)
+        finally:
+            self._ws = None
+            await ws.close()
 
     async def _async_open(
         self, ws: aiohttp.ClientWebSocketResponse, namespace: str, query: str
