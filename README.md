@@ -61,7 +61,9 @@ Use this when Home Assistant cannot reach Lovense Remote directly and you don't 
 2. In Tether, choose **Lovense Socket API** and enter the developer token, the website name, a user ID of your choice (for example `home-assistant`) and a display name.
 3. Tether shows the pairing QR code. Scan it with the Lovense Remote mobile app, then select **Submit**. QR codes expire after 4 hours. If Lovense Remote is closed right now, tick **Continue without waiting for Lovense Remote**; the toys appear once it connects.
 
-If you end the link to Home Assistant in Lovense Remote, Lovense stops delivering commands until the app scans a QR code again. Tether notices this: the toys become unavailable and a notification shows a new pairing QR code. Scan it with Lovense Remote and the toys come back; the notification closes on its own. You can also show a new code at any time with **Show pairing QR code** on the Lovense Remote device.
+If you end the link to Home Assistant in Lovense Remote, Lovense stops delivering commands until the app scans a QR code again. Lovense documents no way to restore an ended link without that scan. Tether notices this: the toys become unavailable and a notification shows a new pairing QR code. Scan it with Lovense Remote and the toys come back; the notification closes on its own. Tether remembers an ended link when Home Assistant restarts and shows a new code. You can also show a new code at any time with **Show pairing QR code** on the Lovense Remote device.
+
+A Home Assistant restart, a network outage or the phone going offline does not end the link, so Tether reconnects on its own without a new scan.
 
 Commands go straight to Lovense Remote when Home Assistant is on the same network as the app, and through Lovense's servers otherwise. Lovense does not report whether a command sent through its servers reached the toy. After a failed attempt to reach the app on the local network, Tether sends commands through Lovense for the next 5 minutes, so they are not held up waiting for the local network to time out.
 
@@ -111,6 +113,24 @@ Control entities become unavailable while their toy is disconnected.
 Lights, numbers and the preset selector show what Tether last told the toy to do, so they stay in step with each other, with services and with the Stop button. Timed commands (`time_sec`), patterns and changes made in the Lovense Remote app are not tracked: after those, the controls show the actuator as off.
 
 Toys you remove from Lovense Remote keep their device in Home Assistant. Delete it from the device page (⋮ → **Delete**); a toy that is still listed in Lovense Remote cannot be deleted, since it would come straight back.
+
+## Dashboard cards
+
+The [`dashboard`](dashboard) folder has a ready-made card for each of three toys. They use only Home Assistant's own card types, so there is nothing extra to install. Each card has battery and connectivity status, a stop button, the preset selector and the controls below.
+
+| Toy | File | Controls |
+|---|---|---|
+| Diamo | [`diamo.yaml`](dashboard/diamo.yaml) | Vibration on/off and level |
+| Max 2 | [`max_2.yaml`](dashboard/max_2.yaml) | Vibration and pump, each on/off and level |
+| Solace Pro | [`solace_pro.yaml`](dashboard/solace_pro.yaml) | Thrusting on/off and speed, position |
+
+1. Open a dashboard, select **Edit dashboard → Add card**, and choose **Manual**. In newer versions it is at the bottom of the **By card** tab.
+2. Paste the whole contents of one file.
+3. Replace every entity ID with your own, then save.
+
+The entity IDs in the files come from one real installation, including the `_2` and `_3` endings Home Assistant added there. Yours will differ. Look them up in **Developer Tools → States** rather than working them out from the toy's name.
+
+If your installation has no entity for one of the controls, delete that part of the card. This can happen to the Diamo's vibration level: with the Socket API, it only exists once Home Assistant has reached Lovense Remote on your network. You can still set the level from the vibration light's brightness.
 
 ## Options
 

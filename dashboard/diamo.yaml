@@ -1,0 +1,41 @@
+# Tether card for the Diamo.
+# Paste into a dashboard: Edit dashboard > Add card > Manual.
+# These entity IDs come from one real installation. Yours will differ:
+# look them up in Developer Tools > States and replace every one.
+type: vertical-stack
+cards:
+  - type: heading
+    heading: Diamo
+    heading_style: title
+    icon: mdi:vibrate
+    badges:
+      - type: entity
+        entity: binary_sensor.diamo_connectivity_3
+      - type: entity
+        entity: sensor.diamo_battery_3
+  - type: button
+    entity: button.diamo_stop_3
+    name: Stop
+    icon: mdi:stop-circle
+    color: red
+    icon_height: 64px
+    show_state: false
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target:
+        entity_id: button.diamo_stop_3
+  - type: tile
+    entity: light.diamo_vibration_3
+    name: Vibration
+  - type: tile
+    entity: number.diamo_vibrate_3
+    name: Vibration level
+    features:
+      - type: numeric-input
+        style: slider
+  - type: tile
+    entity: select.diamo_preset_3
+    name: Preset
+    features:
+      - type: select-options
