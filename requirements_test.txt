@@ -2,4 +2,4 @@
 pytest-homeassistant-custom-component>=0.13.375
 # habluetooth 10 removed habluetooth.util.recover_adapter, which the harness's
 # mock_bluetooth_adapters fixture still patches. Drop this cap once it no longer does.
-habluetooth<10
+habluetooth<11
